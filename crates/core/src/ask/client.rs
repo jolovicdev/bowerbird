@@ -1,13 +1,16 @@
 //! The client that calls a model, and which provider a model name goes to:
 //! a cloud provider, Ollama on this device, or the user's own server.
 
+use std::fmt::Write as _;
 use std::sync::PoisonError;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use genai::ModelIden;
 use genai::adapter::AdapterKind;
 use genai::chat::{ChatMessage, ChatOptions, ChatRequest, ChatStreamEvent};
 use genai::resolver::{AuthData, AuthResolver, Endpoint, ProviderConfig};
+use sha2::{Digest, Sha256};
 
 use super::SharedSettings;
 use super::failure::model_error;
@@ -33,6 +36,26 @@ pub fn helper(
     answer: &genai::Client,
     answer_model: &str,
 ) -> Result<(genai::Client, String)> {
+    helper_inner(settings, answer, answer_model, None)
+}
+
+/// Like [`helper`], binding any separate helper client to the same conversation
+/// session id as the answering client.
+pub fn helper_for_session(
+    settings: &SharedSettings,
+    answer: &genai::Client,
+    answer_model: &str,
+    session: &str,
+) -> Result<(genai::Client, String)> {
+    helper_inner(settings, answer, answer_model, Some(session))
+}
+
+fn helper_inner(
+    settings: &SharedSettings,
+    answer: &genai::Client,
+    answer_model: &str,
+    session: Option<&str>,
+) -> Result<(genai::Client, String)> {
     let helper_model = settings
         .read()
         .unwrap_or_else(PoisonError::into_inner)
@@ -40,7 +63,7 @@ pub fn helper(
         .clone();
     match helper_model {
         Some(model) => Ok((
-            client_with_thinking(settings.clone(), Thinking::Default)?,
+            build_client(settings.clone(), Thinking::Default, session)?,
             model,
         )),
         None => Ok((answer.clone(), answer_model.to_string())),
@@ -48,7 +71,58 @@ pub fn helper(
 }
 
 pub fn client_with_thinking(settings: SharedSettings, thinking: Thinking) -> Result<genai::Client> {
+    build_client(settings, thinking, None)
+}
+
+/// Like [`client_with_thinking`], carrying a stable opaque session id derived
+/// from `session` for providers that route and cache by conversation (such as
+/// OpenCode Go's `x-opencode-session` header).
+pub fn client_for_session(
+    settings: SharedSettings,
+    thinking: Thinking,
+    session: &str,
+) -> Result<genai::Client> {
+    build_client(settings, thinking, Some(session))
+}
+
+/// Builds an opaque `ses_<hex>` id for OpenCode Go's `x-opencode-session`
+/// header. Hashing `seed` keeps the id stable across turns of one conversation
+/// without exposing notebook slugs or local ids; without a seed, each client
+/// gets its own fresh id.
+fn opencode_session_id(seed: Option<&str>) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut hasher = Sha256::new();
+    match seed {
+        Some(seed) => {
+            hasher.update(b"bowerbird-session:");
+            hasher.update(seed.as_bytes());
+        }
+        None => {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            hasher.update(b"bowerbird-ephemeral:");
+            hasher.update(std::process::id().to_le_bytes());
+            hasher.update(now.to_le_bytes());
+            hasher.update(NEXT.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+        }
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(4 + 32);
+    out.push_str("ses_");
+    for byte in &digest[..16] {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn build_client(
+    settings: SharedSettings,
+    thinking: Thinking,
+    session: Option<&str>,
+) -> Result<genai::Client> {
     let servers = settings.clone();
+    let opencode_session = opencode_session_id(session);
     let chat_options = thinking
         .into_effort()
         .map(|effort| ChatOptions::default().with_reasoning_effort(effort));
@@ -67,6 +141,7 @@ pub fn client_with_thinking(settings: SharedSettings, thinking: Thinking) -> Res
     });
     let http = genai::WebConfig::default()
         .apply_to_builder(crate::http::client())
+        .user_agent(concat!("Bowerbird/", env!("CARGO_PKG_VERSION")))
         // genai's adaptive window starts at 64 KiB, and h2 sizes its allowance
         // for unread small frames from the window: tokens arriving faster than
         // the stream is read would close the connection with ENHANCE_YOUR_CALM.
@@ -87,6 +162,33 @@ pub fn client_with_thinking(settings: SharedSettings, thinking: Thinking) -> Res
                 target.model = ModelIden::new(AdapterKind::OpenAI, name);
                 target.endpoint = Endpoint::from_owned(endpoint);
                 target.auth = AuthData::from_single("none");
+            } else if target.model.adapter_kind == AdapterKind::OpenCodeGo
+                && let Ok(key) = target.auth.single_key_value()
+                && !key.is_empty()
+            {
+                // OpenCode Go rejects chat requests without `x-opencode-session`
+                // (400 MissingSessionID), which genai 0.7.5's OpenCodeGoAdapter
+                // does not send (jeremychone/rust-genai#411).
+                let (_, name) = target.model.model_name.namespace_and_name();
+                let anthropic = name.to_ascii_lowercase().starts_with("minimax-");
+                let suffix = if anthropic {
+                    "messages"
+                } else {
+                    "chat/completions"
+                };
+                let url = format!("{}{suffix}", target.endpoint.base_url());
+                let auth = if anthropic {
+                    ("x-api-key".to_string(), key)
+                } else {
+                    ("Authorization".to_string(), format!("Bearer {key}"))
+                };
+                target.auth = AuthData::RequestOverride {
+                    url,
+                    headers: genai::Headers::from(vec![
+                        auth,
+                        ("x-opencode-session".to_string(), opencode_session.clone()),
+                    ]),
+                };
             }
             Ok(target)
         })
@@ -608,5 +710,201 @@ mod tests {
         let (name, models) = list_models(settings, "server").await.unwrap();
         assert_eq!(name, addr.to_string());
         assert_eq!(models, ["local-model:7b", "ollama::gpt-5"]);
+    }
+
+    #[tokio::test]
+    async fn opencode_go_sends_session_and_user_agent_headers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn opencode_go_mock(
+            reply_body: &'static str,
+        ) -> (String, tokio::sync::oneshot::Receiver<String>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}/", listener.local_addr().unwrap());
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0; 16384];
+                let n = conn.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let has_session = req.lines().any(|line| {
+                    line.split_once(':').is_some_and(|(k, v)| {
+                        k.eq_ignore_ascii_case("x-opencode-session") && !v.trim().is_empty()
+                    })
+                });
+                let _ = tx.send(req);
+                let resp = if has_session {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_body}",
+                        reply_body.len()
+                    )
+                } else {
+                    let err = r#"{"type":"error","error":{"type":"MissingSessionID","message":"Request is missing x-opencode-session and cannot be routed efficiently."}}"#;
+                    format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err}",
+                        err.len()
+                    )
+                };
+                let _ = conn.write_all(resp.as_bytes()).await;
+            });
+            (address, rx)
+        }
+
+        let settings = Arc::new(RwLock::new(Settings {
+            keys: [("OPENCODE_GO_API_KEY".to_string(), "go-secret".to_string())].into(),
+            ..Default::default()
+        }));
+        let client = client(settings).unwrap();
+
+        // OpenAI-protocol model on OpenCode Go
+        let openai_ok = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n";
+        let (addr, req) = opencode_go_mock(openai_ok).await;
+        let mut target = client
+            .resolve_service_target("opencode_go::deepseek-v4.1-flash")
+            .await
+            .unwrap();
+        match &mut target.auth {
+            AuthData::RequestOverride { url, .. } => {
+                assert!(url.ends_with("/chat/completions"), "{url}");
+                *url = format!("{addr}chat/completions");
+            }
+            _ => {
+                target.endpoint = Endpoint::from_owned(addr);
+            }
+        }
+        assert!(reply_starts(&client, target, SILENCE).await.unwrap());
+        let raw = req.await.unwrap();
+        let lower = raw.to_ascii_lowercase();
+        assert!(lower.contains("x-opencode-session: ses_"), "{raw}");
+        assert!(lower.contains("authorization: bearer go-secret"), "{raw}");
+        assert!(lower.contains("user-agent: bowerbird/"), "{raw}");
+
+        // Anthropic-protocol (MiniMax) model on OpenCode Go
+        let anthropic_ok = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+        let (addr, req) = opencode_go_mock(anthropic_ok).await;
+        let mut target = client
+            .resolve_service_target("opencode_go::minimax-m2.5")
+            .await
+            .unwrap();
+        match &mut target.auth {
+            AuthData::RequestOverride { url, .. } => {
+                assert!(url.ends_with("/messages"), "{url}");
+                *url = format!("{addr}messages");
+            }
+            _ => {
+                target.endpoint = Endpoint::from_owned(addr);
+            }
+        }
+        assert!(reply_starts(&client, target, SILENCE).await.unwrap());
+        let raw = req.await.unwrap();
+        let lower = raw.to_ascii_lowercase();
+        assert!(lower.contains("x-opencode-session: ses_"), "{raw}");
+        assert!(lower.contains("x-api-key: go-secret"), "{raw}");
+        assert!(lower.contains("user-agent: bowerbird/"), "{raw}");
+
+        // Other providers must NOT receive x-opencode-session
+        let (other_addr, other_req) = recording_server(openai_ok).await;
+        let other_client = client_with_server(&other_addr);
+        check_model(&other_client, "qwen/qwen3-8b").await.unwrap();
+        let other_raw = other_req.await.unwrap().to_ascii_lowercase();
+        assert!(!other_raw.contains("x-opencode-session"), "{other_raw}");
+        assert!(other_raw.contains("user-agent: bowerbird/"), "{other_raw}");
+    }
+
+    #[tokio::test]
+    async fn opencode_go_session_id_is_stable_per_conversation_and_opaque() {
+        let session_header = |target: &genai::ServiceTarget| -> String {
+            match &target.auth {
+                AuthData::RequestOverride { headers, .. } => headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("x-opencode-session"))
+                    .map(|(_, v)| v.clone())
+                    .expect("x-opencode-session header"),
+                other => panic!("expected RequestOverride, got {other:?}"),
+            }
+        };
+
+        let settings = Arc::new(RwLock::new(Settings {
+            keys: [("OPENCODE_GO_API_KEY".to_string(), "go-secret".to_string())].into(),
+            helper_model: Some("opencode_go::deepseek-v4.1-flash".into()),
+            ..Default::default()
+        }));
+
+        let turn1 =
+            client_for_session(settings.clone(), Thinking::Default, "private-nb:100").unwrap();
+        let turn2 =
+            client_for_session(settings.clone(), Thinking::Default, "private-nb:100").unwrap();
+        let (helper_cli, _) = helper_for_session(
+            &settings,
+            &turn1,
+            "opencode_go::deepseek-v4.1-flash",
+            "private-nb:100",
+        )
+        .unwrap();
+        let other_chat =
+            client_for_session(settings.clone(), Thinking::Default, "private-nb:200").unwrap();
+
+        let s1 = session_header(
+            &turn1
+                .resolve_service_target("opencode_go::deepseek-v4.1-flash")
+                .await
+                .unwrap(),
+        );
+        let s2 = session_header(
+            &turn2
+                .resolve_service_target("opencode_go::deepseek-v4.1-flash")
+                .await
+                .unwrap(),
+        );
+        let sh = session_header(
+            &helper_cli
+                .resolve_service_target("opencode_go::deepseek-v4.1-flash")
+                .await
+                .unwrap(),
+        );
+        let s_other = session_header(
+            &other_chat
+                .resolve_service_target("opencode_go::deepseek-v4.1-flash")
+                .await
+                .unwrap(),
+        );
+
+        assert_eq!(s1, s2, "turns in one conversation share a session id");
+        assert_eq!(
+            s1, sh,
+            "helper calls in one conversation share its session id"
+        );
+        assert_ne!(
+            s1, s_other,
+            "different conversations get distinct session ids"
+        );
+        assert!(
+            !s1.contains("private-nb"),
+            "session id must not expose notebook slug: {s1}"
+        );
+
+        // Clients without an explicit session get distinct ephemeral ids.
+        let e1 = client(settings.clone()).unwrap();
+        let e2 = client(settings).unwrap();
+        let se1 = session_header(
+            &e1.resolve_service_target("opencode_go::deepseek-v4.1-flash")
+                .await
+                .unwrap(),
+        );
+        let se2 = session_header(
+            &e2.resolve_service_target("opencode_go::deepseek-v4.1-flash")
+                .await
+                .unwrap(),
+        );
+        assert_ne!(se1, se2);
+
+        // Missing API key still fails resolution cleanly.
+        let no_key = client(Arc::default()).unwrap();
+        assert!(
+            no_key
+                .resolve_service_target("opencode_go::deepseek-v4.1-flash")
+                .await
+                .is_err()
+        );
     }
 }

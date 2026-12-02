@@ -22,8 +22,8 @@ mod reply;
 mod testing;
 
 pub use client::{
-    check_model, client, client_with_thinking, format_listed_model, helper, list_models,
-    provider_name, resolve_provider, server_endpoint,
+    check_model, client, client_for_session, client_with_thinking, format_listed_model, helper,
+    helper_for_session, list_models, provider_name, resolve_provider, server_endpoint,
 };
 pub(crate) use failure::model_error;
 pub use reply::resolve;

@@ -172,8 +172,10 @@ async fn run_ask(
             body.thinking.unwrap_or(thinking),
         )
     };
-    let client = ask::client_with_thinking(state.settings.clone(), thinking)?;
-    let (helper_client, helper_model) = ask::helper(&state.settings, &client, &model)?;
+    let session = format!("{slug}:{chat}");
+    let client = ask::client_for_session(state.settings.clone(), thinking, &session)?;
+    let (helper_client, helper_model) =
+        ask::helper_for_session(&state.settings, &client, &model, &session)?;
     // A question in another language than the sources is searched in theirs
     // as well; the answer still follows the question's language.
     let search = match foreign {

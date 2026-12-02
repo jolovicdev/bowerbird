@@ -15,9 +15,9 @@ mod search;
 
 pub use search::query_terms;
 
-/// Bumped when what extraction stores changes; an index from another version
-/// is dropped and rebuilt from the notebook.
-const VERSION: i64 = 3;
+/// Bumped when what extraction or indexing stores changes; an index from
+/// another version is dropped and rebuilt from the notebook.
+const VERSION: i64 = 4;
 const DROP: &str = "
 DROP TABLE IF EXISTS chunks_fts;
 DROP TABLE IF EXISTS vectors;
@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS vectors (
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
     text, section,
-    content = 'chunks', content_rowid = 'id',
+    content = '', contentless_delete = 1,
     tokenize = 'porter unicode61 remove_diacritics 2'
 );
 ";
@@ -234,7 +234,11 @@ impl Index {
                     c.section,
                     c.text
                 ])?;
-                fts.execute(params![tx.last_insert_rowid(), c.text, c.section])?;
+                fts.execute(params![
+                    tx.last_insert_rowid(),
+                    search::fts_text(&c.text),
+                    search::fts_text(&c.section),
+                ])?;
             }
         }
         tx.commit()?;
@@ -245,8 +249,7 @@ impl Index {
     pub fn remove(&mut self, source_id: &str) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO chunks_fts (chunks_fts, rowid, text, section)
-             SELECT 'delete', id, text, section FROM chunks WHERE source_id = ?1",
+            "DELETE FROM chunks_fts WHERE rowid IN (SELECT id FROM chunks WHERE source_id = ?1)",
             [source_id],
         )?;
         let removed = tx.execute("DELETE FROM chunks WHERE source_id = ?1", [source_id])?;

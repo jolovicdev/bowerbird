@@ -1,6 +1,7 @@
 //! Searching the index: by keyword through FTS5, and by meaning through
 //! the vectors stored beside the chunks.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use rusqlite::{OptionalExtension, params};
@@ -78,7 +79,7 @@ impl Index {
         Ok(Some(
             terms
                 .iter()
-                .map(|t| format!("\"{t}\""))
+                .map(|t| fts_phrase(t))
                 .collect::<Vec<_>>()
                 .join(" OR "),
         ))
@@ -87,7 +88,7 @@ impl Index {
     /// Share of a question's search terms that occur anywhere in the index.
     /// Low when the question is in another language than the sources.
     pub fn known_share(&self, query: &str) -> Result<f64> {
-        let terms = query_terms(query);
+        let terms = known_terms(query);
         if terms.is_empty() || self.chunk_total == 0 {
             return Ok(1.0);
         }
@@ -96,7 +97,7 @@ impl Index {
             .prepare_cached("SELECT EXISTS (SELECT 1 FROM chunks_fts WHERE chunks_fts MATCH ?1)")?;
         let mut known = 0;
         for term in &terms {
-            if stmt.query_row([format!("\"{term}\"")], |r| r.get::<_, bool>(0))? {
+            if stmt.query_row([fts_phrase(term)], |r| r.get::<_, bool>(0))? {
                 known += 1;
             }
         }
@@ -112,8 +113,7 @@ impl Index {
         )?;
         let mut kept = Vec::new();
         for term in &terms {
-            let rows: i64 =
-                stmt.query_row(params![format!("\"{term}\""), max_rows], |r| r.get(0))?;
+            let rows: i64 = stmt.query_row(params![fts_phrase(term), max_rows], |r| r.get(0))?;
             if rows < max_rows {
                 kept.push(term.clone());
             }
@@ -289,14 +289,135 @@ fn hit_from_row(r: &rusqlite::Row) -> rusqlite::Result<Hit> {
     })
 }
 
-pub fn query_terms(text: &str) -> Vec<String> {
+/// Characters from scripts written without spaces between words (or with
+/// particles glued onto nouns): Han ideographs, Hiragana, Katakana, and Hangul
+/// syllables. FTS5's `unicode61` otherwise indexes an entire run as one token.
+fn is_cjk(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3040..=0x309F       // Hiragana
+        | 0x30A0..=0x30FF     // Katakana
+        | 0x31F0..=0x31FF     // Katakana Phonetic Extensions
+        | 0x3400..=0x4DBF     // CJK Unified Ideographs Extension A
+        | 0x4E00..=0x9FFF     // CJK Unified Ideographs
+        | 0xAC00..=0xD7AF     // Hangul Syllables
+        | 0xF900..=0xFAFF     // CJK Compatibility Ideographs
+        | 0xFF66..=0xFF9D     // Halfwidth Katakana
+        | 0x20000..=0x323AF   // CJK Unified Ideographs Extensions B–I & Compat Supplement
+    )
+}
+
+fn is_cjk_token(c: char) -> bool {
+    c.is_alphanumeric() && is_cjk(c)
+}
+
+/// Inserts spaces around CJK token characters so SQLite's `unicode61` indexes
+/// each character at its own consecutive position. Non-CJK text is borrowed
+/// unchanged so Porter stemming and diacritic folding still apply.
+pub(super) fn fts_text(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(is_cjk_token) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + text.len() / 2);
+    let mut prev_was_cjk = false;
+    for ch in text.chars() {
+        let cjk = is_cjk_token(ch);
+        if cjk {
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            out.push(ch);
+        } else {
+            if prev_was_cjk && !ch.is_whitespace() {
+                out.push(' ');
+            }
+            out.push(ch);
+        }
+        prev_was_cjk = cjk;
+    }
+    Cow::Owned(out)
+}
+
+/// Escapes an alphanumeric term as an FTS5 phrase. For a CJK bigram like
+/// `"投资"`, spacing it into `"\"投 资\""` requires the two characters to appear
+/// consecutively in `chunks_fts`.
+fn fts_phrase(term: &str) -> String {
+    format!("\"{}\"", fts_text(term))
+}
+
+fn collect_terms(text: &str, cjk_bigrams: bool) -> Vec<String> {
     let mut seen = HashSet::new();
-    text.split(|c: char| !c.is_alphanumeric())
-        .map(str::to_lowercase)
-        .filter(|w| !w.is_empty() && !STOPWORDS.contains(&w.as_str()))
-        .filter(|w| w.chars().count() > 1 || w.chars().all(|c| c.is_ascii_digit()))
-        .filter(|w| seen.insert(w.clone()))
-        .collect()
+    let mut out = Vec::new();
+    let mut push = |term: String| {
+        if seen.insert(term.clone()) {
+            out.push(term);
+        }
+    };
+    let mut word = String::new();
+    let mut cjk: Vec<char> = Vec::new();
+
+    let flush_word = |word: &mut String, push: &mut dyn FnMut(String)| {
+        if word.is_empty() {
+            return;
+        }
+        let lower = word.to_lowercase();
+        word.clear();
+        if !STOPWORDS.contains(&lower.as_str())
+            && (lower.chars().count() > 1 || lower.chars().all(|c| c.is_ascii_digit()))
+        {
+            push(lower);
+        }
+    };
+    let flush_cjk = |cjk: &mut Vec<char>, push: &mut dyn FnMut(String)| {
+        if cjk.is_empty() {
+            return;
+        }
+        if !cjk_bigrams || cjk.len() == 1 {
+            for &ch in cjk.iter() {
+                push(ch.to_string());
+            }
+        } else {
+            for pair in cjk.windows(2) {
+                let mut bigram = String::with_capacity(pair[0].len_utf8() + pair[1].len_utf8());
+                bigram.push(pair[0]);
+                bigram.push(pair[1]);
+                push(bigram);
+            }
+        }
+        cjk.clear();
+    };
+
+    for ch in text.chars() {
+        if is_cjk_token(ch) {
+            flush_word(&mut word, &mut push);
+            cjk.push(ch);
+        } else if ch.is_alphanumeric() {
+            flush_cjk(&mut cjk, &mut push);
+            word.push(ch);
+        } else {
+            flush_word(&mut word, &mut push);
+            flush_cjk(&mut cjk, &mut push);
+        }
+    }
+    flush_word(&mut word, &mut push);
+    flush_cjk(&mut cjk, &mut push);
+    out
+}
+
+/// The question's distinct non-stopword terms, which get ORed in the FTS5
+/// query. CJK runs become overlapping bigrams (or a single character for a
+/// 1-character run) so words inside unspaced sentences match without flooding
+/// results with scattered single-character hits.
+pub fn query_terms(text: &str) -> Vec<String> {
+    collect_terms(text, true)
+}
+
+/// Terms used by `known_share` to tell whether a question is in the same
+/// language as the indexed sources. CJK runs use distinct single characters
+/// rather than bigrams so cross-word boundaries in a Chinese/Japanese/Korean
+/// sentence do not drag same-language overlap below `KNOWN_SHARE_MIN`.
+fn known_terms(text: &str) -> Vec<String> {
+    collect_terms(text, false)
 }
 
 #[cfg(test)]
@@ -405,6 +526,130 @@ mod tests {
             .unwrap();
         assert!(english > 0.9, "{english}");
         assert!(serbian < 0.2, "{serbian}");
+    }
+
+    #[test]
+    fn cjk_search_finds_words_inside_sentences_and_known_share_recognizes_same_language() {
+        let dir = temp_dir("cjk-search");
+        let mut nb = Notebook::open_or_create(&dir, "投资笔记").unwrap();
+        let notes = nb
+            .add_text("读书笔记", "这是一本关于投资与心理学的读书笔记。")
+            .unwrap();
+        let munger = nb
+            .add_text("穷查理", "穷查理宝典讲了多元思维模型和价值投资。")
+            .unwrap();
+        let unrelated = nb
+            .add_text("其他", "他把钱投到了读书会上，结果心态崩了。")
+            .unwrap();
+        let (mut index, _) = Index::open_synced(&nb).unwrap();
+
+        let hit_sources = |index: &Index, q: &str| -> Vec<String> {
+            index
+                .search(q, 5)
+                .unwrap()
+                .into_iter()
+                .map(|h| h.source_id)
+                .collect()
+        };
+
+        // Words inside unspaced Chinese sentences must match, and scattered single
+        // characters ("投" without adjacent "资") must not match "投资".
+        let invest = hit_sources(&index, "投资");
+        assert!(
+            invest.contains(&notes.id),
+            "投资 should match notes: {invest:?}"
+        );
+        assert!(
+            invest.contains(&munger.id),
+            "投资 should match munger: {invest:?}"
+        );
+        assert!(
+            !invest.contains(&unrelated.id),
+            "投资 should not match scattered chars: {invest:?}"
+        );
+
+        let psych = hit_sources(&index, "心理学");
+        assert_eq!(psych, vec![notes.id.clone()]);
+
+        let charlie = hit_sources(&index, "穷查理");
+        assert_eq!(charlie, vec![munger.id.clone()]);
+
+        let reading = hit_sources(&index, "读书笔记");
+        assert_eq!(reading.first(), Some(&notes.id));
+
+        // Same-language Chinese question must not be classified as foreign (< 0.5).
+        let chinese_q = index.known_share("投资的心理学是什么？").unwrap();
+        assert!(chinese_q >= 0.5, "Chinese on Chinese: {chinese_q}");
+
+        // English and Japanese questions against Chinese sources must still look foreign.
+        let english_q = index
+            .known_share("What does this book say about investing and psychology?")
+            .unwrap();
+        assert!(english_q < 0.2, "English on Chinese: {english_q}");
+
+        let japanese_q = index
+            .known_share("この本は投資と心理学について何を書いていますか？")
+            .unwrap();
+        assert!(japanese_q < 0.5, "Japanese on Chinese: {japanese_q}");
+
+        // Removing a CJK source removes its FTS5 entries cleanly.
+        index.remove(&munger.id).unwrap();
+        assert!(hit_sources(&index, "穷查理").is_empty());
+        assert_eq!(hit_sources(&index, "投资"), vec![notes.id.clone()]);
+    }
+
+    #[test]
+    fn cjk_mixed_scripts_japanese_korean_and_common_term_pruning() {
+        assert_eq!(query_terms("投资"), vec!["投资"]);
+        assert_eq!(query_terms("心理学"), vec!["心理", "理学"]);
+        assert_eq!(query_terms("茶"), vec!["茶"]);
+        assert_eq!(
+            query_terms("2024年AI投资"),
+            vec!["2024", "年", "ai", "投资"]
+        );
+
+        let dir = temp_dir("cjk-mixed");
+        let mut nb = Notebook::open_or_create(&dir, "Multilingual").unwrap();
+        let mixed = nb.add_text("Mixed", "2024年AI投资报告与茶道。").unwrap();
+        let jp = nb
+            .add_text("Japanese", "これは日本語の検索テストです。")
+            .unwrap();
+        let ko = nb
+            .add_text("Korean", "투자심리학을 공부하면 도움이 된다.")
+            .unwrap();
+        let (index, _) = Index::open_synced(&nb).unwrap();
+
+        let hit_sources = |q: &str| -> Vec<String> {
+            index
+                .search(q, 5)
+                .unwrap()
+                .into_iter()
+                .map(|h| h.source_id)
+                .collect()
+        };
+
+        assert_eq!(hit_sources("2024"), vec![mixed.id.clone()]);
+        assert_eq!(hit_sources("AI"), vec![mixed.id.clone()]);
+        assert_eq!(hit_sources("茶"), vec![mixed.id.clone()]);
+        assert_eq!(hit_sources("検索"), vec![jp.id.clone()]);
+        assert_eq!(hit_sources("투자"), vec![ko.id.clone()]);
+        assert_eq!(hit_sources("심리학"), vec![ko.id.clone()]);
+
+        // Common-term pruning works with CJK bigrams too.
+        let dir2 = temp_dir("cjk-common");
+        let mut nb2 = Notebook::open_or_create(&dir2, "Common").unwrap();
+        let sections: String = (0..6)
+            .map(|i| format!("# 第{i}章\n长期投资需要耐心。\n"))
+            .collect();
+        nb2.add_text("Book", &format!("{sections}# 附录\n长期投资与心理学。\n"))
+            .unwrap();
+        let (index2, _) = Index::open_synced(&nb2).unwrap();
+        assert_eq!(
+            index2
+                .drop_common_terms(vec!["投资".into(), "心理".into()], 3)
+                .unwrap(),
+            vec!["心理"]
+        );
     }
 
     /// Unit vectors from a seed, so two runs search the same index.

@@ -679,6 +679,41 @@ mod tests {
         assert_eq!(sub[0].label, "A0");
     }
 
+    #[test]
+    fn cjk_foreign_question_search_text_and_passages() {
+        let dir = std::env::temp_dir().join(format!("bowerbird-cjk-ret-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut nb = Notebook::open_or_create(&dir, "读书").unwrap();
+        nb.add_text("笔记", "这是一本关于投资与心理学的读书笔记。")
+            .unwrap();
+        let (index, _) = Index::open_synced(&nb).unwrap();
+
+        assert!(
+            foreign_question(&index, &nb, "投资的心理学是什么？")
+                .unwrap()
+                .is_none(),
+            "same-language Chinese question must not trigger translation"
+        );
+        assert!(
+            foreign_question(&index, &nb, "What does this book say about investing?")
+                .unwrap()
+                .is_some(),
+            "English question against Chinese source should still trigger translation"
+        );
+
+        let previous = Some("这本书讲了什么关于投资的内容？");
+        assert_eq!(
+            search_text("投资与心理学有什么关系？", previous),
+            "投资与心理学有什么关系？"
+        );
+        assert!(search_text("为什么？", previous).starts_with("这本书讲了什么"));
+
+        let hits = search_passages(&index, &nb, "投资", None, 5, false).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].label, "A0");
+        assert!(hits[0].snippet.contains("投资"));
+    }
+
     /// Downloads the search model (about 200 MB), so it runs only with
     /// BOWERBIRD_LIVE=1.
     #[tokio::test]

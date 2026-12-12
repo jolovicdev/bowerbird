@@ -34,11 +34,20 @@ const schema = new Schema({
 		group: 'inline',
 		atom: true,
 		attrs: { label: {}, quote: {} },
-		toDOM: (node) => ['sup', { class: 'ref', 'data-label': node.attrs.label }, node.attrs.label],
+		// Copying writes this and pasting reads it back, so the quote has to
+		// travel in the markup.
+		toDOM: (node) => [
+			'sup',
+			{ class: 'ref', 'data-label': node.attrs.label, 'data-quote': node.attrs.quote },
+			node.attrs.label
+		],
 		parseDOM: [
 			{
 				tag: 'sup[data-label]',
-				getAttrs: (dom) => ({ label: (dom as HTMLElement).dataset.label, quote: (dom as HTMLElement).title })
+				getAttrs: (dom) => {
+					const { label, quote } = (dom as HTMLElement).dataset;
+					return { label, quote: quote ?? (dom as HTMLElement).title };
+				}
 			}
 		]
 	}),

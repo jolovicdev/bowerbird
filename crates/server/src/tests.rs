@@ -204,8 +204,31 @@ pub(crate) fn test_state(name: &str) -> (AppState, PathBuf) {
         speech: Arc::default(),
         embedding: Arc::default(),
         reach: web::Reach::Any,
+        deletions: Arc::default(),
     };
     (state, library)
+}
+
+#[tokio::test]
+async fn work_started_in_a_deleted_notebook_is_not_saved_into_its_namesake() {
+    let (state, library) = test_state("namesake");
+    Notebook::open_or_create(&library.join("birds"), "Birds").unwrap();
+    let before = state.deletions("birds");
+    assert!(state.same_notebook("birds", before).is_ok());
+    notebooks::delete_notebook(
+        axum::extract::State(state.clone()),
+        axum::extract::Path("birds".to_string()),
+    )
+    .await
+    .ok()
+    .unwrap();
+    Notebook::open_or_create(&library.join("birds"), "Birds").unwrap();
+    assert!(state.same_notebook("birds", before).is_err());
+    assert!(
+        state
+            .same_notebook("birds", state.deletions("birds"))
+            .is_ok()
+    );
 }
 
 #[tokio::test]
@@ -325,6 +348,27 @@ async fn custom_reports_need_a_description_before_any_model_call() {
         response.starts_with("HTTP/1.1 400") && response.contains("Describe the report"),
         "{response}"
     );
+}
+
+#[tokio::test]
+async fn library_search_finds_passages_of_a_restored_notebook() {
+    let (addr, _) = history_notebook("search-restored").await;
+    let library = std::env::temp_dir()
+        .join(format!("bowerbird-search-restored-{}", std::process::id()))
+        .join("library");
+    // An export leaves out the index, as a restored notebook lacks it.
+    std::fs::remove_dir_all(library.join("history/.bowerbird")).unwrap();
+    let found = json_body(
+        &call(
+            addr,
+            "GET",
+            "/api/search?q=Westphalia",
+            Some("right-token"),
+            "",
+        )
+        .await,
+    );
+    assert_eq!(found["passages"].as_array().unwrap().len(), 1, "{found}");
 }
 
 #[tokio::test]

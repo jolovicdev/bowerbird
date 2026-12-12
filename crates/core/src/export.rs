@@ -53,14 +53,20 @@ pub fn chat_markdown(nb: &Notebook, turns: &[Answer]) -> String {
                     let key = (effective_label.clone(), quote.clone());
                     let number = *seen.entry(key).or_insert_with(|| {
                         let n = footnotes.len() + 1;
-                        let source_desc = resolved
-                            .and_then(|c| c.source_id.as_deref())
-                            .and_then(|id| nb.source(id))
-                            .or_else(|| {
-                                cite::split_label(&effective_label)
-                                    .and_then(|(letter, _)| nb.source_by_letter(letter))
-                            });
-                        let title = source_desc.map_or("Unknown source", |s| s.title.as_str());
+                        let cited_id = resolved.and_then(|c| c.source_id.as_deref());
+                        // A removed source's letter can name another source
+                        // now, so the letter is only a fallback for citations
+                        // saved without a source id.
+                        let source_desc = match cited_id {
+                            Some(id) => nb.source(id),
+                            None => cite::split_label(&effective_label)
+                                .and_then(|(letter, _)| nb.source_by_letter(letter)),
+                        };
+                        let title = match (source_desc, cited_id) {
+                            (Some(s), _) => s.title.as_str(),
+                            (None, Some(_)) => "Removed source",
+                            (None, None) => "Unknown source",
+                        };
                         let letter = resolved
                             .map(|c| c.letter.as_str())
                             .filter(|l| !l.is_empty())
@@ -403,6 +409,21 @@ mod tests {
             md.contains("\n## 1. When was the peace signed? And where?\n"),
             "{md}"
         );
+    }
+
+    #[test]
+    fn a_removed_source_is_not_credited_to_the_source_with_its_letter() {
+        let mut nb = sample_notebook("removed");
+        let turn = sample_turn(&nb.sources[0].id);
+        let removed = nb.sources[0].id.clone();
+        nb.remove_source(&removed).unwrap();
+        nb.add_text("Mushrooms", "Chanterelles fruit in late summer.")
+            .unwrap();
+        // As a notebook saved before letters were counted could have it.
+        nb.sources[0].letter = "A".into();
+        let md = chat_markdown(&nb, &[turn]);
+        assert!(!md.contains("Mushrooms"), "{md}");
+        assert!(md.contains("[^1]: **[A] Removed source**"), "{md}");
     }
 
     #[test]

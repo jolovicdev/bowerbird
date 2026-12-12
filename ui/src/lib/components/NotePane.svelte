@@ -38,6 +38,9 @@
 	let tools = $state<typeof format | null>(null);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let destroyed = false;
+	// Saves run one after another: two requests in flight could reach the
+	// server in either order and leave the older text saved.
+	let saving: Promise<boolean> = Promise.resolve(true);
 
 	onMount(async () => {
 		try {
@@ -64,29 +67,38 @@
 		timer = setTimeout(save, 700);
 	}
 
-	async function save() {
+	/** Saves edits not yet saved, after any save already under way.
+	 * Resolves false if the server didn't take them. */
+	function save(): Promise<boolean> {
 		clearTimeout(timer);
-		if (!editor || status === 'saved') return;
+		saving = saving.then(send);
+		return saving;
+	}
+
+	async function send(): Promise<boolean> {
+		if (!editor || status === 'saved') return true;
 		status = 'saving';
 		try {
 			const saved = await api.saveNote(slug, id, title, editor.markdown());
+			// Edits made while this request was out stay unsaved.
 			if (status === 'saving') status = 'saved';
 			if (!destroyed) {
 				note = saved;
 				editor.check(saved.citations);
 			}
 			onchange(saved);
+			return true;
 		} catch (e) {
 			status = 'unsaved';
 			problem = describe(e);
+			return false;
 		}
 	}
 
 	// Leaving with edits not yet sent saves them on the way out.
 	onDestroy(() => {
 		destroyed = true;
-		save();
-		editor?.destroy();
+		save().finally(() => editor?.destroy());
 	});
 
 	async function remove() {
@@ -104,7 +116,8 @@
 		adding = true;
 		problem = null;
 		try {
-			await save();
+			// The server adds the note as it last saved it.
+			if (!(await save())) return;
 			onsource(await api.noteToSource(slug, id));
 		} catch (e) {
 			problem = describe(e);

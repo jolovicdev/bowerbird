@@ -118,6 +118,11 @@ struct NotebookFile {
     chat: ChatStyle,
     #[serde(default, rename = "source")]
     sources: Vec<Source>,
+    /// Index of the letter the next source gets. Kept apart from the sources
+    /// because removing the one with the highest letter would otherwise hand
+    /// that letter to the next source, and old citations would point at it.
+    #[serde(default)]
+    next_letter: usize,
 }
 
 pub struct Notebook {
@@ -125,6 +130,7 @@ pub struct Notebook {
     pub title: String,
     pub chat: ChatStyle,
     pub sources: Vec<Source>,
+    next_letter: usize,
 }
 
 /// `$BOWERBIRD_HOME`, else `~/Bowerbird`.
@@ -256,11 +262,19 @@ impl Notebook {
         for source in &mut sources {
             source.url.take_if(|url| !web::is_web_address(url));
         }
+        // Notebooks saved before the counter existed start after their
+        // highest letter.
+        let next_letter = sources
+            .iter()
+            .filter_map(|s| letter_index(&s.letter))
+            .map(|n| n + 1)
+            .fold(file.next_letter, usize::max);
         Ok(Notebook {
             dir: dir.to_path_buf(),
             title: file.title,
             chat: file.chat,
             sources,
+            next_letter,
         })
     }
 
@@ -279,6 +293,7 @@ impl Notebook {
             title: title.to_string(),
             chat: ChatStyle::default(),
             sources: Vec::new(),
+            next_letter: 0,
         };
         nb.save()?;
         Ok(nb)
@@ -289,6 +304,7 @@ impl Notebook {
             title: self.title.clone(),
             chat: self.chat.clone(),
             sources: self.sources.clone(),
+            next_letter: self.next_letter,
         };
         let raw = toml::to_string_pretty(&file).map_err(|e| Error::Toml(e.to_string()))?;
         let tmp = self.dir.join("notebook.toml.tmp");
@@ -575,6 +591,18 @@ mod tests {
             .collect();
         assert_eq!(letters, ["A", "C"]);
         assert_eq!(nb.add_text("Four", "Regent bowers.").unwrap().letter, "D");
+    }
+
+    #[test]
+    fn the_last_letter_stays_retired_after_its_source_is_removed() {
+        let dir = std::env::temp_dir().join(format!("bowerbird-last-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut nb = Notebook::open_or_create(&dir, "Birds").unwrap();
+        let a = nb.add_text("Bowers", "Satin bowers.").unwrap();
+        nb.remove_source(&a.id).unwrap();
+        let mut reopened = Notebook::open(&dir).unwrap();
+        let next = reopened.add_text("Mushrooms", "Chanterelles.").unwrap();
+        assert_eq!(next.letter, "B");
     }
 
     #[test]

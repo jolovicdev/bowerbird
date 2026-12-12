@@ -128,6 +128,7 @@ async fn run_ask(
     tx: tokio::sync::mpsc::UnboundedSender<SseEvent>,
 ) -> ApiResult<()> {
     let question = body.question.trim().to_string();
+    let deletions = state.deletions(&slug);
 
     let (history, chat, search, foreign, deep, style) = {
         let (state, slug, deep, chat, question) = (
@@ -194,7 +195,7 @@ async fn run_ask(
     };
 
     let (nb, ctx, prompt) = {
-        let (question, state) = (question.clone(), state.clone());
+        let (question, state, slug) = (question.clone(), state.clone(), slug.clone());
         blocking(move || -> ApiResult<(Notebook, Context, String)> {
             let lock = state.lock_for(&slug);
             let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -252,6 +253,9 @@ async fn run_ask(
     answer.deep = body.deep;
 
     let turn = blocking(move || {
+        let lock = state.lock_for(&slug);
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        state.same_notebook(&slug, deletions)?;
         nb.append_chat(&chat, &answer)?;
         TurnView::new(answer, &Index::open(&nb.index_path())?)
     })

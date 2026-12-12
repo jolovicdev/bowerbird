@@ -287,6 +287,7 @@ pub(crate) async fn delete_notebook(
         std::fs::create_dir_all(&trash)
             .and_then(|()| std::fs::rename(&dir, trash.join(format!("{slug}-{now}"))))
             .map_err(bowerbird_core::Error::from)?;
+        state.count_deletion(&slug);
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -563,9 +564,7 @@ pub(crate) async fn search_library(
                     sources: nb.sources.len(),
                 });
             }
-            if nb.index_path().is_file()
-                && let Ok(index) = Index::open(&nb.index_path())
-            {
+            if let Some(index) = library_index(&state, &slug, &nb) {
                 if vector.is_none() {
                     vector = retrieve::query_vector(&index, &query).ok().flatten();
                 }
@@ -610,6 +609,24 @@ pub(crate) async fn search_library(
         }))
     })
     .await
+}
+
+/// The notebook's index for library search. A notebook restored from an
+/// export comes without one, so it is built here rather than leaving the
+/// notebook unsearchable until someone opens it.
+fn library_index(state: &AppState, slug: &str, nb: &Notebook) -> Option<Index> {
+    if nb.index_path().is_file() {
+        return Index::open(&nb.index_path()).ok();
+    }
+    if nb.sources.is_empty() {
+        return None;
+    }
+    let lock = state.lock_for(slug);
+    let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    // Opened again under the lock, so the sync can't drop a source added
+    // while waiting for it.
+    let nb = Notebook::open(&nb.dir).ok()?;
+    Index::open_synced(&nb).ok().map(|(index, _)| index)
 }
 
 /// BibTeX bibliography of all sources in the notebook.

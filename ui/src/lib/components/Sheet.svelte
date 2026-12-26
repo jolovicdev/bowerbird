@@ -66,6 +66,8 @@
 	/* A sheet laid over the margin, beside the text column, so the text
 	   being read stays where it is. */
 	.pane {
+		/* What the heading, the body and all between them are set in by. */
+		--inset: 1.5rem;
 		position: fixed;
 		top: 0;
 		right: 0;
@@ -90,7 +92,7 @@
 	}
 	.back {
 		align-self: flex-start;
-		margin: 1rem 1.5rem 0;
+		margin: 1rem var(--inset) 0;
 		padding: 0;
 		border: 0;
 		background: none;
@@ -113,7 +115,7 @@
 		display: flex;
 		gap: 0.9rem;
 		align-items: flex-start;
-		padding: 1.5rem 1.25rem 1.1rem 1.5rem;
+		padding: 1.5rem 1.25rem 1.1rem var(--inset);
 		border-bottom: 1px solid var(--line);
 	}
 	.mark {
@@ -155,7 +157,7 @@
 	}
 	.body {
 		flex: 1;
-		padding: 1.25rem 1.5rem 2rem;
+		padding: 1.25rem var(--inset) 2rem;
 		overflow-y: auto;
 		font-size: var(--t-m);
 		line-height: 1.6;
@@ -179,6 +181,7 @@
 	/* Phones: a bottom sheet. */
 	@media (max-width: 719px) {
 		.pane {
+			--inset: 1.25rem;
 			top: auto;
 			left: 0;
 			width: auto;
@@ -194,14 +197,11 @@
 				opacity: 0;
 			}
 		}
-		.back {
-			margin-inline: 1.25rem;
-		}
 		header {
-			padding: 1.25rem 1rem 0.85rem 1.25rem;
+			padding: 1.25rem 1rem 0.85rem var(--inset);
 		}
 		.body {
-			padding: 1rem 1.25rem calc(1.5rem + env(safe-area-inset-bottom));
+			padding: 1rem var(--inset) calc(1.5rem + env(safe-area-inset-bottom));
 		}
 	}
 </style>

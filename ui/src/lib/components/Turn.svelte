@@ -50,12 +50,10 @@
 		onopennote?: () => void;
 	} = $props();
 
-	let saved = $state(false);
 	let saveError = $state<string | null>(null);
 	async function save() {
 		if (!onsave) return;
 		saveError = await onsave();
-		saved = saveError === null;
 	}
 
 	const missing = $derived(turn.citations.filter((c) => !c.verified).length);
@@ -194,8 +192,8 @@
 					{missing} of {total} quotes weren't found in the sources.
 				</button>
 			{/if}
-			{#if onsave && saved && onopennote}
-				<button class="action" onclick={onopennote}>Saved; open the note</button>
+			{#if onopennote}
+				<button class="action" onclick={onopennote}>Open the note</button>
 			{:else if onsave}
 				<button class="action" onclick={save}>Save to note</button>
 			{/if}

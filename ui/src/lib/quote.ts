@@ -1,6 +1,6 @@
 // Locates a citation's quote inside its passage for highlighting. Compares
-// letters and digits only, the same rule the core uses to verify quotes, so
-// a quote that verified is also found here.
+// letters and digits only, looser than the check in the core, so a quote that
+// verified is always found here.
 
 const LIGATURES: Record<string, string> = { ﬁ: 'fi', ﬂ: 'fl', ﬀ: 'ff', ﬃ: 'ffi', ﬄ: 'ffl' };
 const WORD_CHAR = /[\p{L}\p{N}]/u;

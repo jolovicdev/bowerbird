@@ -2,6 +2,7 @@
 	import { tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { api, describe, type Notebook } from '#lib/api.ts';
+	import Confirm from './Confirm.svelte';
 
 	let {
 		notebook,
@@ -34,13 +35,16 @@
 	let renaming = $state(false);
 	let newTitle = $state('');
 	let deleting = $state(false);
-	let exporting = $state(false);
+	/** Buttons shown in place of the usual ones: the export formats, or on
+	 * phones, which have no room for every button, the rest of them. */
+	let menu = $state<'export' | 'more' | null>(null);
 	let titleError = $state<string | null>(null);
 	let titleVisible = $state(true);
 	let heading = $state<HTMLElement>();
 	let renameButton = $state<HTMLButtonElement>();
-	let deleteButton = $state<HTMLButtonElement>();
-	let cancelDelete = $state<HTMLButtonElement>();
+	let tools = $state<HTMLElement>();
+	let exportButton = $state<HTMLButtonElement>();
+	let moreButton = $state<HTMLButtonElement>();
 
 	// On phones the header keeps the notebook's name once its title scrolls away.
 	$effect(() => {
@@ -68,18 +72,28 @@
 		renameButton?.focus();
 	}
 
-	async function startDelete() {
+	function startDelete() {
 		deleting = true;
 		titleError = null;
-		await tick();
-		cancelDelete?.focus();
-		cancelDelete?.scrollIntoView({ block: 'center' });
 	}
 
-	async function stopDeleting() {
-		deleting = false;
+	const inView = (button: HTMLElement) => button.offsetParent !== null;
+
+	async function openMenu(next: 'export' | 'more') {
+		menu = next;
 		await tick();
-		deleteButton?.focus();
+		[...(tools?.querySelectorAll('button') ?? [])].find(inView)?.focus();
+	}
+
+	async function closeMenu() {
+		menu = null;
+		await tick();
+		[exportButton, moreButton].find((button) => button && inView(button))?.focus();
+	}
+
+	function exportAs(save: () => void) {
+		closeMenu();
+		save();
 	}
 
 	async function saveTitle(event: SubmitEvent) {
@@ -104,52 +118,44 @@
 	}
 </script>
 
+<svelte:window
+	onkeydowncapture={(e) => {
+		if (!menu || e.key !== 'Escape' || !tools?.contains(document.activeElement)) return;
+		e.preventDefault();
+		closeMenu();
+	}}
+/>
+
 <header class="head" inert={covered}>
 	<a class="back" href="/">Notebooks</a>
 	{#if notebook}
 		<button class="action quiet contents-toggle" onclick={oncontents}>Contents</button>
 		<span class="head-title" class:shown={!titleVisible} aria-hidden="true">{notebook.title}</span>
-		{#if !renaming && !deleting}
-			<span class="tools">
-				{#if notebook.sources.length > 0}
-					<button class="action quiet" title="Search this notebook (Ctrl+K)" onclick={onsearch}>Search</button>
-				{/if}
-				<button
-					class="action quiet"
-					aria-label="Answer style{notebook.chat.goal !== 'default' ? `: ${STYLE_NAMES[notebook.chat.goal]}` : ''}"
-					onclick={onstyle}
-				>
-					<span class="long">Answer style</span><span class="short">Style</span>{#if notebook.chat.goal !== 'default'}: {STYLE_NAMES[notebook.chat.goal]}{/if}
-				</button>
-				{#if exporting}
-					<span class="export-group">
-						<button
-							class="action"
-							onclick={() => {
-								exporting = false;
-								onexportzip();
-							}}
-						>
-							ZIP
-						</button>
-						{#if notebook.sources.length > 0}
-							<button
-								class="action"
-								onclick={() => {
-									exporting = false;
-									onexportbib();
-								}}
-							>
-								BibTeX
-							</button>
-						{/if}
-						<button class="action quiet" onclick={() => (exporting = false)}>Cancel</button>
-					</span>
+		{#if !renaming}
+			<span class="tools" class:more={menu === 'more'} bind:this={tools}>
+				{#if menu === 'export'}
+					<button class="action" onclick={() => exportAs(onexportzip)}>ZIP</button>
+					{#if notebook.sources.length > 0}
+						<button class="action" onclick={() => exportAs(onexportbib)}>BibTeX</button>
+					{/if}
+					<button class="action quiet" onclick={closeMenu}>Cancel</button>
 				{:else}
-					<button class="action quiet" onclick={() => (exporting = true)}>Export</button>
+					{#if notebook.sources.length > 0}
+						<button class="action quiet first" title="Search this notebook (Ctrl+K)" onclick={onsearch}>Search</button>
+					{/if}
+					<button
+						class="action quiet first"
+						aria-label="Answer style{notebook.chat.goal !== 'default' ? `: ${STYLE_NAMES[notebook.chat.goal]}` : ''}"
+						onclick={onstyle}
+					>
+						<span class="long">Answer style</span><span class="short">Style</span>{#if notebook.chat.goal !== 'default'}: {STYLE_NAMES[notebook.chat.goal]}{/if}
+					</button>
+					<button class="action quiet first short" bind:this={moreButton} onclick={() => openMenu('more')}>More</button>
+					<button class="action quiet rest" bind:this={exportButton} onclick={() => openMenu('export')}>Export</button>
+					<button class="action quiet rest" bind:this={renameButton} onclick={startRename}>Rename</button>
+					<button class="action quiet rest" onclick={startDelete}>Delete</button>
+					<button class="action quiet rest short" onclick={closeMenu}>Cancel</button>
 				{/if}
-				<button class="action quiet" bind:this={renameButton} onclick={startRename}>Rename</button>
-				<button class="action quiet" bind:this={deleteButton} onclick={startDelete}>Delete</button>
 			</span>
 		{/if}
 	{/if}
@@ -180,15 +186,11 @@
 			<h1 bind:this={heading}>{notebook.title}</h1>
 		{/if}
 		{#if deleting}
-			<div class="confirm" role="alert">
-				<p>
+			<div class="confirm">
+				<Confirm action="Delete notebook" onconfirm={deleteNotebook} oncancel={() => (deleting = false)}>
 					Delete {notebook.title}? Its folder moves to .trash in your Bowerbird library, so you can still get it back
 					from there.
-				</p>
-				<p>
-					<button class="action danger" onclick={deleteNotebook}>Delete notebook</button>
-					<button class="action quiet" bind:this={cancelDelete} onclick={stopDeleting}>Cancel</button>
-				</p>
+				</Confirm>
 			</div>
 		{/if}
 		{#if titleError}<p class="problem" role="alert">{titleError}</p>{/if}
@@ -224,7 +226,9 @@
 	.back:hover {
 		color: var(--ink);
 	}
+	/* Takes only the room the buttons leave. */
 	.head-title {
+		flex: 1 1 0;
 		min-width: 0;
 		overflow: hidden;
 		color: var(--ink);
@@ -241,11 +245,6 @@
 		gap: 1.1rem;
 		align-items: baseline;
 		margin-left: auto;
-	}
-	.export-group {
-		display: inline-flex;
-		gap: 0.65rem;
-		align-items: baseline;
 	}
 	.title-block {
 		grid-area: title;
@@ -299,18 +298,8 @@
 	.action.quiet:hover {
 		color: var(--ink);
 	}
-	.action.danger {
-		color: var(--danger);
-	}
 	.confirm {
 		margin: -1.5rem 0 2rem;
-		font-size: var(--t-s);
-	}
-	.confirm p {
-		margin: 0 0 0.5rem;
-	}
-	.confirm .action + .action {
-		margin-left: 1rem;
 	}
 	.lede {
 		margin: 0 0 1.25rem;
@@ -350,6 +339,8 @@
 
 	@media (max-width: 719px) {
 		.head {
+			flex-wrap: wrap;
+			column-gap: 1rem;
 			margin-inline: -1rem;
 			padding-inline: 1rem;
 		}
@@ -360,8 +351,16 @@
 			font-size: var(--t-xxl);
 			margin-bottom: 1.5rem;
 		}
+		.tools {
+			gap: 0.75rem;
+		}
+		.confirm {
+			margin-top: -1rem;
+		}
 		.contents-toggle,
-		.long {
+		.long,
+		.tools:not(.more) .rest,
+		.more .first {
 			display: none;
 		}
 		.short {

@@ -2,6 +2,7 @@
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { api, describe, type Citation, type Note, type Notebook } from '#lib/api.ts';
 	import type { Editor, format } from '#lib/editor.ts';
+	import Confirm from './Confirm.svelte';
 	import Sheet from './Sheet.svelte';
 
 	let {
@@ -22,7 +23,7 @@
 		onopen: (citations: Citation[], el: HTMLElement) => void;
 		/** The note was saved; its title may have changed. */
 		onchange: (note: Note) => void;
-		ondelete: () => void;
+		ondelete: (id: string) => void;
 		/** The note was added as a source. */
 		onsource: (notebook: Notebook) => void;
 	} = $props();
@@ -40,6 +41,7 @@
 	let place = $state<HTMLElement>();
 	let editor: Editor | null = null;
 	let tools = $state<typeof format | null>(null);
+	let formatted = $state<string[]>([]);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let destroyed = false;
 	// Saves run one after another: two requests in flight could reach the
@@ -57,6 +59,7 @@
 			editor = createEditor(place, loaded.body, loaded.citations, {
 				label: 'Note',
 				change: schedule,
+				format: (active) => (formatted = active),
 				open: (citations, el) => onopen(citations, el)
 			});
 			if (!loaded.body.trim()) editor.view.focus();
@@ -110,13 +113,14 @@
 			clearTimeout(timer);
 			status = 'saved';
 			await api.deleteNote(slug, id);
-			ondelete();
+			ondelete(id);
 		} catch (e) {
 			problem = describe(e);
 		}
 	}
 
 	async function addAsSource() {
+		if (adding) return;
 		adding = true;
 		problem = null;
 		try {
@@ -153,28 +157,29 @@
 		<p class="meta">
 			<span role="status">{note ? statusText : 'Opening…'}</span>
 		</p>
-		{#if note && !confirming}
+		{#if note}
 			<p class="actions">
-				<button class="action" onclick={addAsSource} disabled={adding}>{adding ? 'Adding…' : 'Add as source'}</button>
+				<button class="action" onclick={addAsSource} aria-disabled={adding}>{adding ? 'Adding…' : 'Add as source'}</button>
 				<button class="action" onclick={() => (confirming = true)}>Delete</button>
 			</p>
 		{/if}
 	{/snippet}
 	{#snippet top()}
 		{#if confirming}
-			<div class="confirm" role="alert">
-				<p>Delete this note? This can't be undone.</p>
-				<p class="actions">
-					<button class="action" onclick={remove}>Delete note</button>
-					<button class="action quiet" onclick={() => (confirming = false)}>Cancel</button>
-				</p>
-			</div>
+			<Confirm action="Delete note" onconfirm={remove} oncancel={() => (confirming = false)}>
+				Delete this note? This can't be undone.
+			</Confirm>
 		{/if}
 		{#if problem}<p class="problem" role="alert">{problem}</p>{/if}
 		{#if note && tools}
 			<div class="toolbar" role="toolbar" aria-label="Formatting">
 				{#each Object.entries(tools) as [name, item] (name)}
-					<button class="tool tool-{name}" onmousedown={(e) => e.preventDefault()} onclick={() => editor?.run(item.command)}>
+					<button
+						class="tool tool-{name}"
+						aria-pressed={formatted.includes(name)}
+						onmousedown={(e) => e.preventDefault()}
+						onclick={() => editor?.run(item.command)}
+					>
 						{item.label}
 					</button>
 				{/each}
@@ -228,33 +233,21 @@
 		font-weight: 600;
 		cursor: pointer;
 	}
-	.action:disabled {
+	.action[aria-disabled='true'] {
 		color: var(--ink-2);
 		font-weight: 400;
-	}
-	.action.quiet {
-		color: var(--ink-2);
-		font-weight: 400;
-	}
-	.confirm {
-		padding: 1rem 1.5rem;
-		border-bottom: 1px solid var(--line);
-		font-size: var(--t-s);
-	}
-	.confirm p {
-		margin: 0;
 	}
 	.problem {
 		margin: 0;
-		padding: 0.75rem 1.5rem 0;
+		padding: 0.75rem var(--inset) 0;
 		font-style: italic;
 		color: var(--danger);
 	}
 	.toolbar {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.25rem 1rem;
-		padding: 0.6rem 1.5rem;
+		gap: 0.25rem 0.75rem;
+		padding: 0.6rem var(--inset);
 		border-bottom: 1px solid var(--line);
 	}
 	.tool {
@@ -268,6 +261,13 @@
 	}
 	.tool:hover {
 		color: var(--ink);
+	}
+	.tool[aria-pressed='true'] {
+		color: var(--ink);
+		text-decoration: underline;
+		text-decoration-color: var(--rubric);
+		text-decoration-thickness: 1.5px;
+		text-underline-offset: 0.3em;
 	}
 	.tool-bold {
 		font-weight: 700;

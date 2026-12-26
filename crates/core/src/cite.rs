@@ -114,35 +114,77 @@ pub fn split_label(label: &str) -> Option<(&str, u32)> {
     Some((&label[..letters], label[letters..].parse().ok()?))
 }
 
-/// Keeps only letters and digits, lowercased, with ligatures expanded. PDF
-/// text layers split words, subscripts, and hyphenated line ends
-/// unpredictably; comparing letter-and-digit sequences still requires the
-/// quote's words, contiguous and in order.
-pub fn normalize(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            'ﬁ' => out.push_str("fi"),
-            'ﬂ' => out.push_str("fl"),
-            'ﬀ' => out.push_str("ff"),
-            'ﬃ' => out.push_str("ffi"),
-            'ﬄ' => out.push_str("ffl"),
-            c if c.is_alphanumeric() => out.extend(c.to_lowercase()),
-            _ => {}
+/// A text reduced to what `verify` compares: letters and digits, lowercased,
+/// with ligatures expanded. PDF text layers split words, subscripts, and
+/// hyphenated line ends unpredictably; comparing letter-and-digit sequences
+/// still requires the quote's words, contiguous and in order.
+struct Letters {
+    /// A point or comma inside a number stays, so 1.5 is not 15.
+    text: String,
+    /// Byte offsets in `text` where something was left out.
+    gaps: Vec<usize>,
+}
+
+impl Letters {
+    fn of(s: &str) -> Letters {
+        let mut out = Letters {
+            text: String::with_capacity(s.len()),
+            gaps: Vec::new(),
+        };
+        let mut chars = s.chars().peekable();
+        let mut previous = ' ';
+        while let Some(c) = chars.next() {
+            let in_number = matches!(c, '.' | ',')
+                && previous.is_ascii_digit()
+                && chars.peek().is_some_and(char::is_ascii_digit);
+            match c {
+                'ﬁ' => out.text.push_str("fi"),
+                'ﬂ' => out.text.push_str("fl"),
+                'ﬀ' => out.text.push_str("ff"),
+                'ﬃ' => out.text.push_str("ffi"),
+                'ﬄ' => out.text.push_str("ffl"),
+                c if in_number => out.text.push(c),
+                c if c.is_alphanumeric() => out.text.extend(c.to_lowercase()),
+                _ => out.gaps.push(out.text.len()),
+            }
+            previous = c;
         }
+        out
     }
-    out
+
+    /// Whether a quote found at `start..end` leaves the words and numbers at
+    /// its ends whole: "able to vote" is not a quote of "unable to vote", nor
+    /// "5 percent" of "15 percent".
+    fn whole_at(&self, start: usize, end: usize) -> bool {
+        // "1648.3" can be a year with a footnote mark after its period, so a
+        // quote may end there, but none starts after a number's point.
+        !self.text[..start].ends_with(['.', ',']) && !self.cuts(start) && !self.cuts(end)
+    }
+
+    /// Whether `at` falls inside a word or a number.
+    fn cuts(&self, at: usize) -> bool {
+        let (Some(before), Some(after)) = (
+            self.text[..at].chars().next_back(),
+            self.text[at..].chars().next(),
+        ) else {
+            return false;
+        };
+        let digits = before.is_numeric() && after.is_numeric();
+        let letters = before.is_alphabetic() && after.is_alphabetic();
+        (digits || letters)
+            && !(unspaced(before) || unspaced(after))
+            && self.gaps.binary_search(&at).is_err()
+    }
 }
 
 /// True when every part of `quote` (split on ellipses) appears in `passage`,
 /// in order, each part close after the one before it.
 pub fn verify(quote: &str, passage: &str) -> bool {
-    let passage = normalize(passage);
+    let passage = Letters::of(passage);
     let parts: Vec<String> = quote
         .split(['…'])
         .flat_map(|p| p.split("..."))
-        .map(normalize)
-        .map(|p| p.trim().to_string())
+        .map(|p| Letters::of(p).text)
         .filter(|p| !p.is_empty())
         .collect();
     let total: usize = parts.iter().map(|p| p.chars().count()).sum();
@@ -158,14 +200,25 @@ pub fn verify(quote: &str, passage: &str) -> bool {
 /// Finds `parts` in `passage` from byte `from` on. After the first part, each
 /// must start within MAX_ELISION of the previous one's end. Every place a part
 /// appears is tried, since its first appearance may be too far from the next.
-fn in_order(passage: &str, parts: &[String], from: usize, elided: bool) -> bool {
+fn in_order(passage: &Letters, parts: &[String], from: usize, elided: bool) -> bool {
     let Some((part, rest)) = parts.split_first() else {
         return true;
     };
-    let tail = &passage[from..];
+    let tail = &passage.text[from..];
     tail.match_indices(part.as_str())
         .take_while(|&(at, _)| !elided || length_in_letters(&tail[..at]) <= MAX_ELISION)
-        .any(|(at, _)| in_order(passage, rest, from + at + part.len(), true))
+        .map(|(at, _)| (from + at, from + at + part.len()))
+        .any(|(start, end)| passage.whole_at(start, end) && in_order(passage, rest, end, true))
+}
+
+/// A character of a script written without spaces between words, or, as in
+/// Korean, with particles joined to them, so a quote may start or end anywhere.
+fn unspaced(c: char) -> bool {
+    writes_syllables(c)
+        || matches!(c,
+            '\u{0E00}'..='\u{0EFF}' // Thai, Lao
+            | '\u{1000}'..='\u{109F}' // Myanmar
+            | '\u{1780}'..='\u{17FF}') // Khmer
 }
 
 /// A Han, kana or Hangul character, which writes a whole syllable or word.
@@ -210,6 +263,52 @@ mod tests {
         assert!(!verify("threshold was raised to 3 percent", PASSAGE));
         assert!(!verify("for all filers ... threshold was lowered", PASSAGE));
         assert!(!verify("the", PASSAGE));
+    }
+
+    #[test]
+    fn verify_rejects_quotes_that_cut_a_word_or_a_number() {
+        for (quote, passage) in [
+            ("losses of 1.5 million", "It reported losses of 15 million."),
+            (
+                "5 percent of households",
+                "It reached 15 percent of households.",
+            ),
+            (
+                "5 percent of households",
+                "It reached 1.5 percent of households.",
+            ),
+            ("was signed in 164", "The peace was signed in 1648."),
+            ("able to vote in 1920", "They were unable to vote in 1920."),
+            ("the drug is harm", "They say the drug is harmless."),
+        ] {
+            assert!(!verify(quote, passage), "{quote} | {passage}");
+        }
+    }
+
+    #[test]
+    fn verify_keeps_quotes_beside_footnote_marks_and_in_unspaced_scripts() {
+        for (quote, passage) in [
+            (
+                "was signed in 1648",
+                "The peace was signed in 1648.3 It held.",
+            ),
+            (
+                "ended the long war",
+                "The treaty ended the long war12 at last.",
+            ),
+            (
+                "losses of 1.5 million",
+                "It reported losses of 1.5 million.",
+            ),
+            ("ภาษาไทยไม่เว้นวรรค", "เพราะภาษาไทยไม่เว้นวรรคระหว่างคำ"),
+        ] {
+            assert!(verify(quote, passage), "{quote} | {passage}");
+        }
+        // A word cut where the passage merely repeats it whole later on.
+        assert!(verify(
+            "able to vote",
+            "Unable to vote then, able to vote now."
+        ));
     }
 
     #[test]

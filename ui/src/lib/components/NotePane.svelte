@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import { api, describe, type Citation, type Note, type Notebook } from '#lib/api.ts';
 	import type { Editor, format } from '#lib/editor.ts';
 	import Sheet from './Sheet.svelte';
@@ -26,6 +26,10 @@
 		/** The note was added as a source. */
 		onsource: (notebook: Notebook) => void;
 	} = $props();
+
+	// The last save runs after the pane is gone, when the props already name
+	// whatever is open next.
+	const own = untrack(() => ({ slug, id }));
 
 	let note = $state<Note | null>(null);
 	let title = $state('');
@@ -79,7 +83,7 @@
 		if (!editor || status === 'saved') return true;
 		status = 'saving';
 		try {
-			const saved = await api.saveNote(slug, id, title, editor.markdown());
+			const saved = await api.saveNote(own.slug, own.id, title, editor.markdown());
 			// Edits made while this request was out stay unsaved.
 			if (status === 'saving') status = 'saved';
 			if (!destroyed) {

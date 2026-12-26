@@ -22,9 +22,13 @@ async fn embed_notebook(state: AppState, slug: String) {
     if !state.claim_job(&key) {
         return;
     }
+    let deletions = state.deletions(&slug);
     let turn = state.embedding.clone().lock_owned().await;
     match fill(&state, &slug, &key).await {
         Ok(()) => state.finish_job(&key),
+        // A failure kept here would stop a new notebook of the same name from
+        // ever being embedded.
+        Err(_) if state.deletions(&slug) != deletions => state.finish_job(&key),
         // Left in place of the job, so an offline machine isn't asked to
         // download the model again on every look at the notebook.
         Err(e) => state.report(&key)(Progress::Failed { problem: e.1 }),
@@ -80,5 +84,30 @@ async fn fill(state: &AppState, slug: &str, key: &str) -> ApiResult<()> {
             Ok(())
         })
         .await?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bowerbird_core::notebook::Notebook;
+
+    use super::*;
+    use crate::tests::test_state;
+
+    #[tokio::test]
+    async fn a_notebook_deleted_while_embedding_leaves_no_failure_to_its_namesake() {
+        let (state, library) = test_state("embedding-namesake");
+        Notebook::open_or_create(&library.join("birds"), "Birds").unwrap();
+        let turn = state.embedding.clone().lock_owned().await;
+        let embedding = tokio::spawn(embed_notebook(state.clone(), "birds".into()));
+        while state.job("birds/embedding").is_none() {
+            tokio::task::yield_now().await;
+        }
+        // Deleted while the notebook waits its turn.
+        std::fs::remove_dir_all(library.join("birds")).unwrap();
+        state.count_deletion("birds");
+        drop(turn);
+        embedding.await.unwrap();
+        assert!(state.job("birds/embedding").is_none());
     }
 }

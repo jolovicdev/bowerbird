@@ -244,3 +244,30 @@ test('two study sets written at once each keep their own progress', async ({ pag
 	// The two streams are still waiting to be answered; they end with the test.
 	await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
+
+test('text typed just before leaving a note is saved to that note and no other', async ({ page, request }) => {
+	const slug = await notebook(request, 'Notes');
+	const write = async (title: string) =>
+		(await (await request.post(`/api/notebooks/${slug}/notes`, { headers: auth, data: { title, body: title } })).json()).id;
+	const first = await write('First');
+	const second = await write('Second');
+	const saved = async (id: string) =>
+		(await (await request.get(`/api/notebooks/${slug}/notes/${id}`, { headers: auth })).json()).body.trim();
+	await open(page, slug);
+	const contents = page.getByRole('complementary', { name: 'Contents' });
+	const text = page.getByRole('textbox', { name: 'Note', exact: true });
+
+	await contents.getByRole('button', { name: 'First' }).click();
+	await expect(text).toContainText('First');
+	await text.press('ControlOrMeta+End');
+	await text.pressSequentially(' and more');
+	await contents.getByRole('button', { name: 'Second' }).click();
+	await expect.poll(() => saved(first)).toBe('First and more');
+
+	await expect(text).toContainText('Second');
+	await text.press('ControlOrMeta+End');
+	await text.pressSequentially(' too');
+	await page.getByRole('button', { name: 'Close note' }).click();
+	await expect.poll(() => saved(second)).toBe('Second too');
+	expect(await saved(first)).toBe('First and more');
+});

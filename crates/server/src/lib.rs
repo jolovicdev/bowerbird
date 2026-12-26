@@ -83,12 +83,47 @@ struct AppState {
     embedding: Arc<tokio::sync::Mutex<()>>,
     /// Where links added through the API may be fetched from.
     reach: web::Reach,
+    /// How many times each slug's notebook was deleted. Work that outlives
+    /// its request reads this before it starts and checks it before saving,
+    /// so a new notebook under the same name never gets what was written for
+    /// the deleted one.
+    deletions: Arc<Mutex<HashMap<String, u64>>>,
 }
 
 impl AppState {
     fn lock_for(&self, key: &str) -> Arc<Mutex<()>> {
         let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
         locks.entry(key.to_string()).or_default().clone()
+    }
+
+    fn deletions(&self, slug: &str) -> u64 {
+        let deletions = self
+            .deletions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        deletions.get(slug).copied().unwrap_or(0)
+    }
+
+    /// Call holding the slug's lock, so no save checks between the delete
+    /// and the count.
+    fn count_deletion(&self, slug: &str) {
+        let mut deletions = self
+            .deletions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *deletions.entry(slug.to_string()).or_default() += 1;
+    }
+
+    /// Fails if the notebook at `slug` was deleted since `deletions` read
+    /// `before`. Call holding the slug's lock, then save.
+    fn same_notebook(&self, slug: &str, before: u64) -> ApiResult<()> {
+        if self.deletions(slug) == before {
+            return Ok(());
+        }
+        Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "The notebook was deleted, so this wasn't saved.".into(),
+        ))
     }
 
     fn settings(&self) -> RwLockReadGuard<'_, Settings> {
@@ -113,6 +148,7 @@ pub fn router(config: Config) -> Router {
         } else {
             web::Reach::Public
         },
+        deletions: Arc::default(),
     };
     let api = Router::new()
         .route(

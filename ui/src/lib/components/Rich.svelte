@@ -25,6 +25,19 @@
 		<blockquote>{@render inlines(block.children)}</blockquote>
 	{:else if block.kind === 'pre'}
 		<pre><code>{block.text}</code></pre>
+	{:else if block.kind === 'table'}
+		<div class="table">
+			<table>
+				<thead>
+					<tr>{#each block.head as cell, j (j)}<th>{@render inlines(cell)}</th>{/each}</tr>
+				</thead>
+				<tbody>
+					{#each block.rows as row, j (j)}
+						<tr>{#each row as cell, k (k)}<td>{@render inlines(cell)}</td>{/each}</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
 	{/if}
 {/each}
 
@@ -33,7 +46,8 @@
 	ul,
 	ol,
 	blockquote,
-	pre {
+	pre,
+	.table {
 		margin: 0 0 0.85em;
 	}
 	h3 {
@@ -73,6 +87,33 @@
 	pre code {
 		padding: 0;
 		background: none;
+	}
+	.table {
+		overflow-x: auto;
+	}
+	table {
+		width: 100%;
+		border-collapse: collapse;
+		font-size: var(--t-s);
+		line-height: 1.4;
+	}
+	th,
+	td {
+		padding: 0.5rem 1rem 0.5rem 0;
+		border-bottom: 1px solid var(--line);
+		text-align: left;
+		vertical-align: top;
+	}
+	th:last-child,
+	td:last-child {
+		padding-right: 0;
+	}
+	th {
+		border-bottom-color: var(--edge);
+		font-size: var(--t-xs);
+		font-style: italic;
+		font-weight: 400;
+		color: var(--ink-2);
 	}
 	.glue {
 		white-space: nowrap;

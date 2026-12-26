@@ -7,9 +7,7 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-use super::{
-    AUDIO_EXTENSIONS, FIND_COLORS, Notebook, Source, SourceKind, letter_for, letter_index,
-};
+use super::{AUDIO_EXTENSIONS, FIND_COLORS, Notebook, Source, SourceKind, letter_for};
 use crate::doc;
 use crate::{Error, Result, pdf, web, zipdoc};
 
@@ -243,15 +241,15 @@ impl Notebook {
             return Ok(existing.clone());
         }
         let file = format!("{id}.{ext}");
-        std::fs::write(self.dir.join("sources").join(&file), bytes)?;
+        // A notebook restored from an export that had no sources has no
+        // sources folder: archives leave out empty folders.
+        let folder = self.dir.join("sources");
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join(&file), bytes)?;
         // Letters are never reused, so a citation in a saved answer can't
         // come to mean a different source after one is removed.
-        let n = self
-            .sources
-            .iter()
-            .filter_map(|s| letter_index(&s.letter))
-            .max()
-            .map_or(0, |last| last + 1);
+        let n = self.next_letter;
+        self.next_letter += 1;
         let source = Source {
             id,
             title,
@@ -339,6 +337,17 @@ mod tests {
             check_file("notes.MD", b"# Hi").unwrap(),
             SourceKind::Markdown
         );
+    }
+
+    #[test]
+    fn a_notebook_restored_without_a_sources_folder_takes_sources() {
+        let dir = std::env::temp_dir().join(format!("bowerbird-restored-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Notebook::open_or_create(&dir, "Birds").unwrap();
+        std::fs::remove_dir(dir.join("sources")).unwrap();
+        let mut nb = Notebook::open(&dir).unwrap();
+        let source = nb.add_text("Bowers", "Satin bowers.").unwrap();
+        assert!(nb.source_path(&source).is_file());
     }
 
     #[test]

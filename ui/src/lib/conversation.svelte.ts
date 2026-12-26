@@ -192,6 +192,11 @@ export class Conversation {
 		}
 	};
 
+	/** Forgets a deleted note, so its answer can be saved again. */
+	forgetNote = (id: string) => {
+		this.savedNotes = new Map([...this.savedNotes].filter(([, note]) => note !== id));
+	};
+
 	/** Saves an answer as a note. Resolves to an error message, or null once saved. */
 	saveAnswer = async (turn: Turn): Promise<string | null> => {
 		try {

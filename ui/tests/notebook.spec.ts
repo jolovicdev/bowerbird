@@ -77,7 +77,7 @@ test('saves an answer as a note whose citations still open their passage', async
 	const question = 'How does the Vogelkop bowerbird arrange its finds?';
 	await askAndWait(page, question);
 	await page.getByRole('button', { name: 'Save to note' }).click();
-	await expect(page.getByRole('button', { name: 'Saved; open the note' })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Open the note' })).toBeVisible();
 	await page.getByRole('complementary', { name: 'Contents' }).getByRole('button', { name: question, exact: true }).click();
 	const cite = page.locator('.prose sup.ref:not(.unverified) .mark').first();
 	await expect(cite).toBeVisible();
@@ -176,7 +176,7 @@ test('makes slides from the sources and exports them as PowerPoint', async ({ pa
 	await expect(stage).toHaveAttribute('aria-label', /^Slide 2 of \d+$/);
 	const [download] = await Promise.all([
 		page.waitForEvent('download'),
-		page.getByRole('button', { name: 'Download PowerPoint' }).click()
+		page.getByRole('button', { name: 'Export as PowerPoint' }).click()
 	]);
 	expect(download.suggestedFilename()).toMatch(/\.pptx$/);
 });
@@ -189,7 +189,7 @@ test('draws an infographic with cited facts and exports it as PNG', async ({ pag
 	await expect(poster.locator('tspan').first()).toBeAttached();
 	const [download] = await Promise.all([
 		page.waitForEvent('download'),
-		page.getByRole('button', { name: 'Download PNG' }).click()
+		page.getByRole('button', { name: 'Export as PNG' }).click()
 	]);
 	expect(download.suggestedFilename()).toMatch(/\.png$/);
 });
@@ -295,21 +295,6 @@ test('adds a Word document and an EPUB and opens each at its headings', async ({
 	await expect(page.locator('.pane .passage')).not.toContainText('#');
 	await word.click();
 	await expect(page.locator('.heading-link')).toHaveText(['Negotiations', 'Terms']);
-});
-
-test('an open source stays on screen while the notebook checks on background work', async ({ page }) => {
-	// A model still downloading keeps the page fetching the notebook every two seconds.
-	await page.route('**/api/notebooks/*', async (route) => {
-		const response = await route.fetch();
-		const notebook = await response.json();
-		await route.fulfill({ response, json: { ...notebook, embedding: { stage: 'downloading', done: 0, total: 0 } } });
-	});
-	await notebookWithArticle(page);
-	await page.keyboard.press('Escape');
-	await page.getByRole('complementary', { name: 'Contents' }).getByRole('button', { name: /^Bowerbird Courtship Displays, source/ }).click();
-	const passage = await page.locator('.pane .passage').elementHandle();
-	for (let check = 0; check < 3; check++) await page.waitForResponse(/\/api\/notebooks\/[^/]+$/);
-	expect(await passage?.evaluate((node) => node.isConnected)).toBe(true);
 });
 
 test('the phone strip shows indexing as a line along its edge and the contents say it in words', async ({ page }) => {

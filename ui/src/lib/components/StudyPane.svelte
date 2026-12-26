@@ -2,6 +2,7 @@
 	import { onMount, tick } from 'svelte';
 	import { api, describe, type AudioFormat, type Citation, type Source, type StudySet } from '#lib/api.ts';
 	import AudioOverview from './AudioOverview.svelte';
+	import Confirm from './Confirm.svelte';
 	import { ago } from '#lib/format.ts';
 	import { clip } from './Mark.svelte';
 	import Sheet from './Sheet.svelte';
@@ -64,6 +65,7 @@
 	let reveal = $state<HTMLButtonElement>();
 	let gotIt = $state<HTMLButtonElement>();
 	let nextButton = $state<HTMLButtonElement>();
+	let scoreLine = $state<HTMLElement>();
 	let queue = $state<number[]>([]);
 	let shown = $state(false);
 	let reviewed = $state(0);
@@ -159,16 +161,26 @@
 		nextButton?.focus();
 	}
 
+	async function focusChoice() {
+		await tick();
+		document.querySelector<HTMLButtonElement>('.pane .choice')?.focus();
+	}
+
+	function showHint() {
+		hint = true;
+		focusChoice();
+	}
+
 	async function next() {
 		hint = false;
 		if (!set?.questions) return;
 		if (at + 1 < set.questions.length) {
 			at += 1;
-			await tick();
-			document.querySelector<HTMLButtonElement>('.choice')?.focus();
+			focusChoice();
 			return;
 		}
 		finished = true;
+		tick().then(() => scoreLine?.focus());
 		try {
 			set = await api.recordAttempt(slug, id, answers);
 			onchange(set);
@@ -182,6 +194,7 @@
 		at = 0;
 		hint = false;
 		finished = false;
+		focusChoice();
 	}
 
 	async function remove() {
@@ -254,27 +267,21 @@
 					{DIFFICULTY[set.difficulty].toLowerCase()}{#if set.topic}, on {set.topic}{/if}
 				{/if}
 			</p>
-			{#if !confirming}
-				<p class="actions">
-					{#if set.kind === 'flashcards'}<button class="action" onclick={exportForAnki}>Export for Anki</button>{/if}
-					{#if set.kind === 'table'}
-						<button class="action" onclick={exportCsv}>Export as CSV</button>
-						<button class="action wide-toggle" onclick={() => (wide = !wide)}>{wide ? 'Narrower' : 'Wider'}</button>
-					{/if}
-					<button class="action" onclick={() => (confirming = true)}>Delete</button>
-				</p>
-			{/if}
+			<p class="actions">
+				{#if set.kind === 'flashcards'}<button class="action" onclick={exportForAnki}>Export for Anki</button>{/if}
+				{#if set.kind === 'table'}
+					<button class="action" onclick={exportCsv}>Export as CSV</button>
+					<button class="action wide-toggle" onclick={() => (wide = !wide)}>{wide ? 'Narrower' : 'Wider'}</button>
+				{/if}
+				<button class="action" onclick={() => (confirming = true)}>Delete</button>
+			</p>
 		{/if}
 	{/snippet}
 	{#snippet top()}
 		{#if confirming}
-			<div class="confirm" role="alert">
-				<p>Delete {set?.title}? Its progress goes with it.</p>
-				<p class="actions">
-					<button class="action" onclick={remove}>Delete</button>
-					<button class="action quiet" onclick={() => (confirming = false)}>Cancel</button>
-				</p>
-			</div>
+			<Confirm action="Delete set" onconfirm={remove} oncancel={() => (confirming = false)}>
+				Delete {set?.title}? This can't be undone.
+			</Confirm>
 		{/if}
 		{#if problem}<p class="problem" role="alert">{problem}</p>{/if}
 	{/snippet}
@@ -356,7 +363,7 @@
 	{:else if set?.kind === 'quiz' && set.questions}
 		{#if finished}
 			<div class="end">
-				<p class="score">{score} of {set.questions.length} right.</p>
+				<p class="score" tabindex="-1" bind:this={scoreLine}>{score} of {set.questions.length} right.</p>
 				{#if set.attempts && set.attempts.length > 1}<p class="hint">Your best is {best} of {set.questions.length}.</p>{/if}
 				<ol class="review">
 					{#each set.questions as q, i (i)}
@@ -396,7 +403,7 @@
 				{#if hint}
 					<p class="hint">{question.hint}</p>
 				{:else if question.hint}
-					<button class="link" onclick={() => (hint = true)}>Show a hint</button>
+					<button class="link" onclick={showHint}>Show a hint</button>
 				{/if}
 			{:else}
 				<p class="verdict" role="status">{picked === question.answer ? 'Right.' : 'Not quite.'} {question.explanation}</p>
@@ -441,27 +448,15 @@
 		font-weight: 600;
 		cursor: pointer;
 	}
-	.action.quiet {
-		color: var(--ink-2);
-		font-weight: 400;
-	}
 	.link {
 		display: block;
 		margin-top: 1rem;
 		font-style: italic;
 		font-weight: 400;
 	}
-	.confirm {
-		padding: 1rem 1.5rem;
-		border-bottom: 1px solid var(--line);
-		font-size: var(--t-s);
-	}
-	.confirm p {
-		margin: 0;
-	}
 	.problem {
 		margin: 0;
-		padding: 0.75rem 1.5rem 0;
+		padding: 0.75rem var(--inset) 0;
 		font-style: italic;
 		color: var(--danger);
 	}
@@ -573,6 +568,7 @@
 	}
 	.n {
 		flex: none;
+		width: 0.7rem;
 		color: var(--ink-2);
 		font-style: italic;
 	}
@@ -580,8 +576,9 @@
 		box-shadow: inset 2px 0 0 var(--rubric), inset 0 0 0 1px var(--ink);
 		font-weight: 600;
 	}
-	.choice.right .n::after {
-		content: ' ✓';
+	.choice.right::after {
+		content: '✓';
+		margin-left: auto;
 		color: var(--rubric);
 	}
 	.choice.wrong {
@@ -637,9 +634,13 @@
 	td:first-child {
 		font-weight: 600;
 	}
+	/* The source stays in view when the columns need more room than the pane. */
 	.cite-cell {
-		width: 1.5rem;
+		position: sticky;
+		right: 0;
+		width: 2rem;
 		padding-inline: 0.25rem;
+		background: var(--raised);
 	}
 	.siglum-button {
 		min-width: 1.5rem;

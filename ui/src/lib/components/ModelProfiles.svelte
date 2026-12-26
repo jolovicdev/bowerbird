@@ -68,12 +68,12 @@
 			{/each}
 		</ul>
 	{/if}
-	<form class="inline profile-add" onsubmit={add}>
+	<form class="profile-add" onsubmit={add}>
 		<label class="visually-hidden" for="profile-name">Profile name</label>
 		<input
 			id="profile-name"
 			bind:value={name}
-			placeholder="Save current model + thinking as… (e.g. Fast, Deep reasoning)"
+			placeholder="Name, such as Fast"
 		/>
 		<button class="primary" disabled={!name.trim()}>Save profile</button>
 	</form>
@@ -81,11 +81,6 @@
 </div>
 
 <style>
-	.inline {
-		display: flex;
-		gap: 0.5rem;
-		align-items: center;
-	}
 	input {
 		flex: 1;
 		min-width: 0;
@@ -182,7 +177,19 @@
 		font-style: italic;
 		font-weight: 400;
 	}
+	/* The columns of the fields in Settings. */
 	.profile-add {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 7rem;
+		gap: 0.5rem;
 		margin-top: 0.85rem;
+	}
+	.profile-add .primary {
+		padding-inline: 0;
+	}
+	@media (pointer: coarse) {
+		.action {
+			padding: 0.65rem 0;
+		}
 	}
 </style>

@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::chunk::{self, Chunk};
 use crate::doc::{Doc, Figure, Section};
@@ -136,6 +136,14 @@ impl Index {
         conn.execute_batch(SCHEMA)?;
         let chunk_total = conn.query_row("SELECT count(*) FROM chunks", [], |r| r.get(0))?;
         Ok(Index { conn, chunk_total })
+    }
+
+    /// Whether `path` holds an index this version can search as it is. `open`
+    /// empties one from another version, and creates one that is missing.
+    pub fn is_current(path: &Path) -> bool {
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .and_then(|conn| conn.query_row("PRAGMA user_version", [], |r| r.get(0)))
+            .is_ok_and(|version: i64| version == VERSION)
     }
 
     /// Opens the notebook's index and brings it up to date with its sources.

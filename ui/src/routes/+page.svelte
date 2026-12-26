@@ -61,12 +61,19 @@
 	let creating = $state(false);
 	let createError = $state<string | null>(null);
 	let nameField = $state<HTMLInputElement>();
+	let newButton = $state<HTMLButtonElement>();
 
 	async function startNaming() {
 		naming = true;
 		createError = null;
 		await tick();
 		nameField?.focus();
+	}
+
+	async function stopNaming() {
+		naming = false;
+		await tick();
+		newButton?.focus();
 	}
 
 	async function create(event: SubmitEvent) {
@@ -96,7 +103,7 @@
 	<main>
 		<div class="title-row">
 			<h1>Notebooks</h1>
-			{#if !naming}<button class="primary" onclick={startNaming}>New notebook</button>{/if}
+			{#if !naming}<button class="primary" bind:this={newButton} onclick={startNaming}>New notebook</button>{/if}
 		</div>
 		{#if naming}
 			<form class="new" onsubmit={create}>
@@ -108,10 +115,10 @@
 					bind:this={nameField}
 					required
 					aria-describedby={createError ? 'create-error' : undefined}
-					onkeydown={(e) => e.key === 'Escape' && (naming = false)}
+					onkeydown={(e) => e.key === 'Escape' && stopNaming()}
 				/>
 				<button class="primary" disabled={!name.trim() || creating}>{creating ? 'Creating…' : 'Create'}</button>
-				<button type="button" class="quiet" onclick={() => (naming = false)}>Cancel</button>
+				<button type="button" class="quiet" onclick={stopNaming}>Cancel</button>
 			</form>
 			{#if createError}<p class="problem create-error" id="create-error" role="alert">{createError}</p>{/if}
 		{/if}
@@ -345,6 +352,7 @@
 		gap: 0.6rem;
 	}
 	.title {
+		min-width: 0;
 		font-size: var(--t-xl);
 		font-variation-settings: 'opsz' 36;
 		line-height: 1.25;

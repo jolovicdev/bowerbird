@@ -389,3 +389,17 @@ test('an address with nothing at it leads back to the notebooks', async ({ page 
 	await page.getByRole('link', { name: 'Go to your notebooks' }).click();
 	await expect(page.getByRole('heading', { name: 'Notebooks' })).toBeVisible();
 });
+
+test('an open source stays on screen while the notebook checks on background work', async ({ page, request }) => {
+	// A model still downloading keeps the page fetching the notebook every two seconds.
+	await page.route('**/api/notebooks/*', async (route) => {
+		const response = await route.fetch();
+		const json = { ...(await response.json()), embedding: { stage: 'downloading', done: 0, total: 0 } };
+		await route.fulfill({ response, json });
+	});
+	await open(page, await notebook(request, 'Background'));
+	await page.getByRole('complementary', { name: 'Contents' }).getByRole('button', { name: /^Bowerbirds/ }).click();
+	const passage = await page.locator('.pane .passage').elementHandle();
+	for (let check = 0; check < 3; check++) await page.waitForResponse(/\/api\/notebooks\/[^/]+$/);
+	expect(await passage?.evaluate((node) => node.isConnected)).toBe(true);
+});

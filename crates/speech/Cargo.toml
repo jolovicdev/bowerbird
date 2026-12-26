@@ -1,12 +1,12 @@
 [package]
 name = "bowerbird-speech"
-version = "0.2.1"
+version = "0.2.2"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-bowerbird-core = { version = "0.2.1", path = "../core" }
+bowerbird-core = { version = "0.2.2", path = "../core" }
 loqui-g2p = "0.4"
 loqui-kokoro = "0.4"
 loqui-whisper = "0.4"

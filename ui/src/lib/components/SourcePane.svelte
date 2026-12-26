@@ -213,8 +213,8 @@
 	let problem = $state<string | null>(null);
 
 	async function read(n: number) {
-		if (n < 0 || n >= source.chunks) return;
 		// The effect below calls this, so reading `source` here would rerun it on every notebook refresh.
+		if (n < 0 || n >= chunks) return;
 		const id = sourceId;
 		ord = n;
 		passage = null;

@@ -612,10 +612,11 @@ pub(crate) async fn search_library(
 }
 
 /// The notebook's index for library search. A notebook restored from an
-/// export comes without one, so it is built here rather than leaving the
-/// notebook unsearchable until someone opens it.
+/// export comes without one, and an update can leave one of an older version,
+/// so it is built here rather than leaving the notebook unsearchable until
+/// someone opens it.
 fn library_index(state: &AppState, slug: &str, nb: &Notebook) -> Option<Index> {
-    if nb.index_path().is_file() {
+    if Index::is_current(&nb.index_path()) {
         return Index::open(&nb.index_path()).ok();
     }
     if nb.sources.is_empty() {

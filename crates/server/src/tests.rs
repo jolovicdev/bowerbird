@@ -372,6 +372,30 @@ async fn library_search_finds_passages_of_a_restored_notebook() {
 }
 
 #[tokio::test]
+async fn library_search_finds_passages_after_an_update_changes_the_index() {
+    let (addr, _) = history_notebook("search-updated").await;
+    let index = std::env::temp_dir()
+        .join(format!("bowerbird-search-updated-{}", std::process::id()))
+        .join("library/history/.bowerbird/index.sqlite");
+    // SQLite keeps `user_version`, the index's version, at this offset.
+    let mut raw = std::fs::read(&index).unwrap();
+    raw[60..64].copy_from_slice(&1u32.to_be_bytes());
+    std::fs::write(&index, raw).unwrap();
+    assert!(!Index::is_current(&index));
+    let found = json_body(
+        &call(
+            addr,
+            "GET",
+            "/api/search?q=Westphalia",
+            Some("right-token"),
+            "",
+        )
+        .await,
+    );
+    assert_eq!(found["passages"].as_array().unwrap().len(), 1, "{found}");
+}
+
+#[tokio::test]
 async fn notebook_and_library_search_find_passages_and_notes() {
     let (addr, _) = history_notebook("search-api").await;
     let t = Some("right-token");

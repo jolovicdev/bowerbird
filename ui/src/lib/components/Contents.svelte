@@ -109,7 +109,8 @@
 	// give focus back on closing.
 	$effect(() => {
 		if (open) {
-			returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+			// Runs again once the history entry is in; by then focus is in here.
+			returnTo ??= document.activeElement instanceof HTMLElement ? document.activeElement : null;
 			toggle?.focus();
 			pushLayer('contents');
 		} else if (returnTo) {
@@ -495,11 +496,6 @@
 	.adds .add {
 		margin-top: 0.15rem;
 	}
-	.sources-part .add span {
-		display: inline-block;
-		width: 1.75rem;
-		font-style: normal;
-	}
 
 	/* Without room for a contents column, the contents open as a drawer from
 	   the running head. */
@@ -594,11 +590,16 @@
 			flex: 1;
 			align-items: center;
 			min-width: 0;
-			overflow-x: auto;
 		}
+		/* The letters scroll, so the button beside them is always in reach. */
 		.contents:not(.open) ol {
 			display: flex;
 			gap: 0.25rem;
+			min-width: 0;
+			overflow-x: auto;
+		}
+		.contents:not(.open) .sources-part li {
+			flex: none;
 		}
 		.contents:not(.open) .sources-part li + li {
 			margin-top: 0;
@@ -623,10 +624,6 @@
 			margin: 0 0 0 auto;
 			padding: 0.5rem 0.25rem;
 			white-space: nowrap;
-		}
-		.contents:not(.open) .add span {
-			width: auto;
-			margin-right: 0.25rem;
 		}
 		.toggle {
 			display: block;

@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import { api, describe, type Citation, type Source, type StudySet } from '#lib/api.ts';
 	import { clip } from '#lib/components/Mark.svelte';
+	import StudyHead from '#lib/components/StudyHead.svelte';
 
 	const slug = $derived(page.params.slug ?? '');
 	const id = $derived(page.params.id ?? '');
@@ -89,17 +90,14 @@
 {/snippet}
 
 <div class="page">
-	<nav class="head">
-		<a class="back" href="/n/{encodeURIComponent(slug)}">{notebookTitle || 'Notebook'}</a>
-		{#if deck}
-			<span class="tools">
-				<button class="action" onclick={() => (notes = !notes)}>{notes ? 'Hide notes' : 'Speaker notes'}</button>
-				<button class="action" onclick={() => stage?.requestFullscreen()}>Present</button>
-				<button class="action" onclick={() => print()}>Print or save as PDF</button>
-				<button class="action" onclick={exportPptx}>Download PowerPoint</button>
-			</span>
-		{/if}
-	</nav>
+	<StudyHead {slug} {id} {notebookTitle} title={deck?.title}>
+		{#snippet tools()}
+			<button class="action" onclick={() => (notes = !notes)}>{notes ? 'Hide notes' : 'Speaker notes'}</button>
+			<button class="action" onclick={() => stage?.requestFullscreen()}>Present</button>
+			<button class="action" onclick={() => print()}>Print or save as PDF</button>
+			<button class="action" onclick={exportPptx}>Export as PowerPoint</button>
+		{/snippet}
+	</StudyHead>
 	{#if exportProblem}
 		<p class="problem" role="alert">{exportProblem}</p>
 	{/if}
@@ -114,9 +112,9 @@
 			{@render face(slide, at + 1)}
 		</div>
 		<div class="controls">
-			<button class="action" disabled={at === 0} onclick={() => go(at - 1)}>Previous</button>
+			<button class="action" aria-disabled={at === 0} onclick={() => go(at - 1)}>Previous</button>
 			<span class="count">Slide {at + 1} of {slides.length}</span>
-			<button class="action" disabled={at === slides.length - 1} onclick={() => go(at + 1)}>Next</button>
+			<button class="action" aria-disabled={at === slides.length - 1} onclick={() => go(at + 1)}>Next</button>
 		</div>
 		{#if notes && slide.notes}
 			<section class="notes" aria-label="Speaker notes"><p>{slide.notes}</p></section>
@@ -131,35 +129,9 @@
 
 <style>
 	.page {
-		width: min(100% - 2.5rem, 64rem);
+		width: min(100% - 2.5rem, 70rem);
 		margin: 0 auto;
 		padding-bottom: 5rem;
-	}
-	.head {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0 1.5rem;
-		align-items: baseline;
-		padding: 1rem 0 0.7rem;
-		border-bottom: 1px solid var(--line);
-		font-size: var(--t-xs);
-		font-style: italic;
-	}
-	.back {
-		margin-right: auto;
-		padding: 0.3rem 0;
-		color: var(--ink-2);
-		text-decoration: none;
-		white-space: nowrap;
-	}
-	.back::before {
-		content: '‹ ';
-		font-style: normal;
-	}
-	.tools {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.25rem 1.25rem;
 	}
 	.action {
 		padding: 0.3rem 0;
@@ -171,7 +143,7 @@
 		font-weight: 600;
 		cursor: pointer;
 	}
-	.action:disabled {
+	.action[aria-disabled='true'] {
 		color: var(--ink-2);
 		font-weight: 400;
 		cursor: default;
@@ -299,11 +271,17 @@
 		}
 	}
 	.controls {
-		display: flex;
+		display: grid;
+		grid-template-columns: 1fr auto 1fr;
 		align-items: baseline;
-		justify-content: space-between;
 		padding: 0.9rem 0 0;
 		font-size: var(--t-s);
+	}
+	.controls .action:first-child {
+		justify-self: start;
+	}
+	.controls .action:last-child {
+		justify-self: end;
 	}
 	.count {
 		font-style: italic;
@@ -330,7 +308,6 @@
 		:global(body) {
 			background: #fff;
 		}
-		.head,
 		h1,
 		.stage,
 		.controls,

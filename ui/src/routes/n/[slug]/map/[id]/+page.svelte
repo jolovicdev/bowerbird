@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, describe, type MapNode, type StudySet } from '#lib/api.ts';
+	import StudyHead from '#lib/components/StudyHead.svelte';
 
 	const slug = $derived(page.params.slug ?? '');
 	const id = $derived(page.params.id ?? '');
@@ -29,14 +30,23 @@
 	// parent sits level with the middle of its children.
 	const ROW = 34;
 	const GAP = 56;
+	/** Room between a topic's text and the ends of its box. */
+	const INSET = 10;
 	const FONT = '15px "Literata Variable", Georgia, serif';
 	const ROOT_FONT = 'italic 600 17px "Literata Variable", Georgia, serif';
+	const COUNT_FONT = 'italic 12px "Literata Variable", Georgia, serif';
 	let measure: CanvasRenderingContext2D | null = null;
-	const width = (text: string, depth: number) => {
+	const width = (text: string, font: string) => {
 		measure ??= document.createElement('canvas').getContext('2d');
 		if (!measure) return text.length * 8;
-		measure.font = depth ? FONT : ROOT_FONT;
+		measure.font = font;
 		return measure.measureText(text).width;
+	};
+	/** How many subtopics a closed topic holds, as shown after its title. */
+	const hidden = (node: MapNode, path: string) => (node.children?.length && !open.has(path) ? `+${node.children.length}` : '');
+	const boxWidth = (node: MapNode, path: string, depth: number) => {
+		const count = hidden(node, path);
+		return 2 * INSET + width(node.title, depth ? FONT : ROOT_FONT) + (count ? INSET + width(count, COUNT_FONT) : 0);
 	};
 
 	type Placed = { node: MapNode; path: string; depth: number; x: number; y: number; w: number; parent: Placed | null };
@@ -45,7 +55,7 @@
 		if (!set?.map) return { placed: [] as Placed[], height: 0, total: 0 };
 		const columns: number[] = [];
 		const visit = (node: MapNode, path: string, depth: number) => {
-			columns[depth] = Math.max(columns[depth] ?? 0, width(node.title, depth) + 24);
+			columns[depth] = Math.max(columns[depth] ?? 0, boxWidth(node, path, depth));
 			if (open.has(path)) node.children?.forEach((c, i) => visit(c, path ? `${path}/${i}` : `${i}`, depth + 1));
 		};
 		visit(set.map, '', 0);
@@ -53,7 +63,7 @@
 		const placed: Placed[] = [];
 		let row = 0;
 		const place = (node: MapNode, path: string, depth: number, parent: Placed | null): Placed => {
-			const me: Placed = { node, path, depth, x: lefts[depth], y: 0, w: width(node.title, depth) + 24, parent };
+			const me: Placed = { node, path, depth, x: lefts[depth], y: 0, w: boxWidth(node, path, depth), parent };
 			placed.push(me);
 			const kids = open.has(path) ? (node.children ?? []) : [];
 			if (kids.length) {
@@ -109,7 +119,7 @@
 		const copy = svg.cloneNode(true) as SVGSVGElement;
 		copy.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
 		const style = document.createElementNS('http://www.w3.org/2000/svg', 'style');
-		style.textContent = `text{font:15px Georgia,serif;fill:#1f1f1d}.root text{font-size:17px;font-style:italic}path{fill:none;stroke:#8f908a;stroke-width:1}.count{fill:#a3161f;font-size:12px}`;
+		style.textContent = `rect{fill:none}text{font:15px Georgia,serif;fill:#1f1f1d}.root text{font-size:17px;font-style:italic}path{fill:none;stroke:#8f908a;stroke-width:1}.count{fill:#a3161f;font-size:12px}`;
 		copy.prepend(style);
 		const link = document.createElement('a');
 		link.href = URL.createObjectURL(new Blob([copy.outerHTML], { type: 'image/svg+xml' }));
@@ -141,15 +151,12 @@
 <svelte:head><title>{set ? `${set.title} · Bowerbird` : 'Bowerbird'}</title></svelte:head>
 
 <div class="page">
-	<nav class="head">
-		<a class="back" href="/n/{encodeURIComponent(slug)}">{notebookTitle || 'Notebook'}</a>
-		{#if set}
-			<span class="tools">
-				<button class="action" onclick={openAll}>Open every topic</button>
-				<button class="action" onclick={exportSvg}>Export as SVG</button>
-			</span>
-		{/if}
-	</nav>
+	<StudyHead {slug} {id} {notebookTitle} title={set?.title}>
+		{#snippet tools()}
+			<button class="action" onclick={openAll}>Open every topic</button>
+			<button class="action" onclick={exportSvg}>Export as SVG</button>
+		{/snippet}
+	</StudyHead>
 
 	{#if error}
 		<p class="problem">{error}</p>
@@ -167,7 +174,7 @@
 				<g transform="translate(4 4)">
 					{#each layout.placed as p (p.path)}
 						{#if p.parent}
-							{@const from = { x: p.parent.x + p.parent.w - 8, y: p.parent.y }}
+							{@const from = { x: p.parent.x + p.parent.w, y: p.parent.y }}
 							<path d="M {from.x} {from.y} C {from.x + GAP / 2} {from.y}, {p.x - GAP / 2} {p.y}, {p.x} {p.y}" />
 						{/if}
 					{/each}
@@ -186,9 +193,11 @@
 							onclick={() => toggle(p)}
 							onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), toggle(p))}
 						>
-							<rect x="-6" y="-14" width={p.w} height="28" rx="3" />
-							<text x="4" dy="0.35em">{p.node.title}</text>
-							{#if kids && !open.has(p.path)}<text class="count" x={p.w - 14} dy="0.35em">+{kids}</text>{/if}
+							<rect y="-14" width={p.w} height="28" rx="3" />
+							<text x={INSET} dy="0.35em">{p.node.title}</text>
+							{#if hidden(p.node, p.path)}
+								<text class="count" x={p.w - INSET} text-anchor="end" dy="0.35em">{hidden(p.node, p.path)}</text>
+							{/if}
 						</g>
 					{/each}
 				</g>
@@ -208,41 +217,10 @@
 
 <style>
 	.page {
+		width: min(100% - 2.5rem, 70rem);
 		min-height: 100dvh;
-		padding: 0 2rem 7rem;
-	}
-	.head {
-		display: flex;
-		gap: 1.5rem;
-		align-items: baseline;
-		padding: 1rem 0 0.7rem;
-		border-bottom: 1px solid var(--line);
-		font-size: var(--t-xs);
-		font-style: italic;
-	}
-	.back {
-		padding: 0.3rem 0;
-		color: var(--ink-2);
-		text-decoration: none;
-	}
-	.back::before {
-		content: '‹ ';
-		font-style: normal;
-	}
-	.tools {
-		display: flex;
-		gap: 1.25rem;
-		margin-left: auto;
-	}
-	.action {
-		padding: 0.3rem 0;
-		border: 0;
-		background: none;
-		color: var(--rubric);
-		font-size: inherit;
-		font-style: normal;
-		font-weight: 600;
-		cursor: pointer;
+		margin: 0 auto;
+		padding-bottom: 7rem;
 	}
 	h1 {
 		margin: 3rem 0 0.5rem;
@@ -260,7 +238,9 @@
 		margin-top: 3rem;
 		color: var(--danger);
 	}
+	/* Starts in line with the title and takes the room to the window's edge. */
 	.canvas {
+		margin-right: calc(50% - 50vw + 2rem);
 		overflow-x: auto;
 		padding-bottom: 1rem;
 	}
@@ -315,7 +295,7 @@
 		gap: 1rem;
 		align-items: center;
 		justify-content: space-between;
-		padding: 0.85rem 2rem calc(0.85rem + env(safe-area-inset-bottom));
+		padding: 0.85rem max(1.25rem, 50% - 35rem) calc(0.85rem + env(safe-area-inset-bottom));
 		border-top: 1px solid var(--line);
 		background: var(--raised);
 	}
@@ -341,9 +321,6 @@
 		display: none;
 	}
 	@media (max-width: 719px) {
-		.page {
-			padding-inline: 1rem;
-		}
 		.canvas,
 		.long {
 			display: none;
@@ -397,9 +374,6 @@
 			color: var(--ink-2);
 			font-size: var(--t-xs);
 			font-style: italic;
-		}
-		.selection {
-			padding-inline: 1rem;
 		}
 	}
 </style>

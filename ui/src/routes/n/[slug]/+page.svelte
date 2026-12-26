@@ -494,7 +494,8 @@
 					const listed = notes.find((n) => n.id === note.id);
 					if (listed) listed.title = note.title;
 				}}
-				ondelete={() => {
+				ondelete={(id) => {
+					talk.forgetNote(id);
 					sheet.close();
 					refreshNotes();
 				}}

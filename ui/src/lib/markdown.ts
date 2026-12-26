@@ -18,7 +18,8 @@ export type Block =
 	| { kind: 'h'; children: Inline[] }
 	| { kind: 'ul' | 'ol'; items: Inline[][] }
 	| { kind: 'quote'; children: Inline[] }
-	| { kind: 'pre'; text: string };
+	| { kind: 'pre'; text: string }
+	| { kind: 'table'; head: Inline[][]; rows: Inline[][][] };
 
 const OPEN = '';
 const CLOSE = '';
@@ -124,6 +125,16 @@ function glue(nodes: Inline[]): Inline[] {
 	return out;
 }
 
+/** The line under a table's header, such as `| --- | :-: |`. */
+const TABLE_DIVIDER = /^\s*\|?(\s*:?-+:?\s*\|)+(\s*:?-+:?\s*)?$/;
+
+const cells = (row: string): Inline[][] =>
+	row
+		.trim()
+		.replace(/^\||(?<!\\)\|$/g, '')
+		.split(/(?<!\\)\|/)
+		.map((cell) => inline(cell.trim().replaceAll('\\|', '|')));
+
 export function parse(src: string): Block[] {
 	const blocks: Block[] = [];
 	const lines = src.replace(/\r\n?/g, '\n').split('\n');
@@ -152,6 +163,16 @@ export function parse(src: string): Block[] {
 		if (!line.trim()) {
 			flushPara();
 			flushList();
+			continue;
+		}
+		if (line.includes('|') && TABLE_DIVIDER.test(lines[i + 1] ?? '')) {
+			flushPara();
+			flushList();
+			const head = cells(line);
+			const rows: Inline[][][] = [];
+			for (i += 2; lines[i]?.includes('|'); i++) rows.push(cells(lines[i]));
+			i--;
+			blocks.push({ kind: 'table', head, rows });
 			continue;
 		}
 		const heading = line.match(/^\s{0,3}#{1,6}\s+(.*?)[\s#]*$/);
@@ -191,7 +212,8 @@ export function parse(src: string): Block[] {
 	return blocks;
 }
 
-/** Citation groups in each paragraph, heading, quote, and list item, in reading order. */
+/** Citation groups in each paragraph, heading, quote, and list item, in reading
+ * order. A table's are left out: it scrolls, so its quotes can't reach the margin. */
 export function citeRuns(blocks: Block[]): number[][] {
 	const collect = (nodes: Inline[], out: number[]): number[] => {
 		for (const node of nodes) {

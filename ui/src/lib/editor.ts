@@ -2,8 +2,8 @@
 // read and write the same [[A3|quote]] markers answers use, so a saved answer
 // keeps its citations through editing.
 
-import MarkdownIt, { type StateInline } from 'markdown-it';
-import { baseKeymap, setBlockType, toggleMark, wrapIn } from 'prosemirror-commands';
+import MarkdownIt, { type StateCore, type StateInline } from 'markdown-it';
+import { baseKeymap, chainCommands, lift, setBlockType, toggleMark, wrapIn } from 'prosemirror-commands';
 import { history, redo, undo } from 'prosemirror-history';
 import {
 	inputRules,
@@ -18,7 +18,7 @@ import {
 	defaultMarkdownSerializer,
 	schema as markdownSchema
 } from 'prosemirror-markdown';
-import { Schema, type Node } from 'prosemirror-model';
+import { Schema, type MarkType, type Node, type NodeType } from 'prosemirror-model';
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from 'prosemirror-schema-list';
 import { EditorState, Plugin, Selection, type Command } from 'prosemirror-state';
 import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
@@ -34,11 +34,20 @@ const schema = new Schema({
 		group: 'inline',
 		atom: true,
 		attrs: { label: {}, quote: {} },
-		toDOM: (node) => ['sup', { class: 'ref', 'data-label': node.attrs.label }, node.attrs.label],
+		// Copying writes this and pasting reads it back, so the quote has to
+		// travel in the markup.
+		toDOM: (node) => [
+			'sup',
+			{ class: 'ref', 'data-label': node.attrs.label, 'data-quote': node.attrs.quote },
+			node.attrs.label
+		],
 		parseDOM: [
 			{
 				tag: 'sup[data-label]',
-				getAttrs: (dom) => ({ label: (dom as HTMLElement).dataset.label, quote: (dom as HTMLElement).title })
+				getAttrs: (dom) => {
+					const { label, quote } = (dom as HTMLElement).dataset;
+					return { label, quote: quote ?? (dom as HTMLElement).title };
+				}
 			}
 		]
 	}),
@@ -66,7 +75,18 @@ function citeRule(state: StateInline, silent: boolean): boolean {
 	return true;
 }
 
-const markdown = MarkdownIt('commonmark', { html: false }).use((md) => md.inline.ruler.before('link', 'cite', citeRule));
+/** Keeps the line breaks inside a paragraph, which ProseMirror would read as
+ * spaces: a table, which the editor shows as written, needs its lines. */
+function keepBreaks(state: StateCore) {
+	for (const token of state.tokens.flatMap((block) => block.children ?? [])) {
+		if (token.type === 'softbreak') Object.assign(token, { type: 'text', content: '\n' });
+	}
+}
+
+const markdown = MarkdownIt('commonmark', { html: false }).use((md) => {
+	md.inline.ruler.before('link', 'cite', citeRule);
+	md.core.ruler.push('keep_breaks', keepBreaks);
+});
 
 const parser = new MarkdownParser(schema, markdown, {
 	...defaultMarkdownParser.tokens,
@@ -126,15 +146,65 @@ const groupCitations = new Plugin({
 	}
 });
 
-/** Commands for the formatting buttons. */
-export const format: Record<string, { label: string; command: Command }> = {
-	bold: { label: 'Bold', command: toggleMark(schema.marks.strong) },
-	italic: { label: 'Italic', command: toggleMark(schema.marks.em) },
-	heading: { label: 'Heading', command: setBlockType(schema.nodes.heading, { level: 2 }) },
-	text: { label: 'Text', command: setBlockType(schema.nodes.paragraph) },
-	bullets: { label: 'List', command: wrapInList(schema.nodes.bullet_list) },
-	numbers: { label: 'Numbered', command: wrapInList(schema.nodes.ordered_list) },
-	quote: { label: 'Quote', command: wrapIn(schema.nodes.blockquote) }
+const { heading, paragraph, blockquote, bullet_list, ordered_list, list_item } = schema.nodes;
+
+function hasMark(state: EditorState, type: MarkType): boolean {
+	const { empty, from, to, $from } = state.selection;
+	return empty ? !!type.isInSet(state.storedMarks ?? $from.marks()) : state.doc.rangeHasMark(from, to, type);
+}
+
+/** Depth of the innermost node around the cursor that is one of `types`, or 0. */
+function depthOf(state: EditorState, ...types: NodeType[]): number {
+	const { $from } = state.selection;
+	let depth = $from.depth;
+	while (depth > 0 && !types.includes($from.node(depth).type)) depth--;
+	return depth;
+}
+
+const toText = setBlockType(paragraph);
+
+const toggleHeading: Command = (state, dispatch) =>
+	(depthOf(state, heading) ? toText : setBlockType(heading, { level: 2 }))(state, dispatch);
+
+const toggleQuote: Command = (state, dispatch) => {
+	const { $from, $to } = state.selection;
+	const quoted = $from.blockRange($to, (node) => node.type === blockquote);
+	if (!quoted) return wrapIn(blockquote)(state, dispatch);
+	dispatch?.(state.tr.lift(quoted, quoted.depth - 1).scrollIntoView());
+	return true;
+};
+
+/** Makes a list, turns a list of the other kind into this one, or takes the
+ * item out of a list of this kind. */
+const toggleList =
+	(type: NodeType): Command =>
+	(state, dispatch) => {
+		const depth = depthOf(state, bullet_list, ordered_list);
+		if (!depth) return wrapInList(type)(state, dispatch);
+		if (state.selection.$from.node(depth).type === type) return liftListItem(list_item)(state, dispatch);
+		dispatch?.(state.tr.setNodeMarkup(state.selection.$from.before(depth), type));
+		return true;
+	};
+
+const inList = (type: NodeType) => (state: EditorState) => {
+	const depth = depthOf(state, bullet_list, ordered_list);
+	return depth > 0 && state.selection.$from.node(depth).type === type;
+};
+
+/** The formatting buttons: what each does, and whether the text at the cursor has it. */
+export const format: Record<string, { label: string; command: Command; active: (state: EditorState) => boolean }> = {
+	bold: { label: 'Bold', command: toggleMark(schema.marks.strong), active: (state) => hasMark(state, schema.marks.strong) },
+	italic: { label: 'Italic', command: toggleMark(schema.marks.em), active: (state) => hasMark(state, schema.marks.em) },
+	heading: { label: 'Heading', command: toggleHeading, active: (state) => depthOf(state, heading) > 0 },
+	text: {
+		label: 'Text',
+		// On text already plain, takes it out of the list or quote it is in.
+		command: chainCommands(toText, liftListItem(list_item), lift),
+		active: (state) => state.selection.$from.depth === 1 && depthOf(state, paragraph) > 0
+	},
+	bullets: { label: 'List', command: toggleList(bullet_list), active: inList(bullet_list) },
+	numbers: { label: 'Numbered', command: toggleList(ordered_list), active: inList(ordered_list) },
+	quote: { label: 'Quote', command: toggleQuote, active: (state) => depthOf(state, blockquote) > 0 }
 };
 
 export type Editor = {
@@ -150,7 +220,13 @@ export function createEditor(
 	place: HTMLElement,
 	body: string,
 	citations: Citation[],
-	on: { change: () => void; open: (citations: Citation[], el: HTMLElement) => void; label: string }
+	on: {
+		change: () => void;
+		/** Names of the formats the text at the cursor has. */
+		format: (active: string[]) => void;
+		open: (citations: Citation[], el: HTMLElement) => void;
+		label: string;
+	}
 ): Editor {
 	let byKey = new Map(citations.map((c) => [key(c.label, c.quote), c]));
 	const lookup = (node: Node) => byKey.get(key(node.attrs.label, node.attrs.quote));
@@ -187,6 +263,8 @@ export function createEditor(
 		]
 	});
 
+	const showFormat = () => on.format(Object.keys(format).filter((name) => format[name].active(view.state)));
+
 	const view: EditorView = new EditorView(place, {
 		state,
 		attributes: { class: 'prose', 'aria-label': on.label, 'aria-multiline': 'true', role: 'textbox' },
@@ -215,9 +293,12 @@ export function createEditor(
 		},
 		dispatchTransaction(tr) {
 			view.updateState(view.state.apply(tr));
+			showFormat();
 			if (tr.docChanged) on.change();
 		}
 	});
+
+	showFormat();
 
 	return {
 		view,

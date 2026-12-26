@@ -1,7 +1,8 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import { api, describe, type Citation, type Note, type Notebook } from '#lib/api.ts';
 	import type { Editor, format } from '#lib/editor.ts';
+	import Confirm from './Confirm.svelte';
 	import Sheet from './Sheet.svelte';
 
 	let {
@@ -22,10 +23,14 @@
 		onopen: (citations: Citation[], el: HTMLElement) => void;
 		/** The note was saved; its title may have changed. */
 		onchange: (note: Note) => void;
-		ondelete: () => void;
+		ondelete: (id: string) => void;
 		/** The note was added as a source. */
 		onsource: (notebook: Notebook) => void;
 	} = $props();
+
+	// The last save runs after the pane is gone, when the props already name
+	// whatever is open next.
+	const own = untrack(() => ({ slug, id }));
 
 	let note = $state<Note | null>(null);
 	let title = $state('');
@@ -36,8 +41,12 @@
 	let place = $state<HTMLElement>();
 	let editor: Editor | null = null;
 	let tools = $state<typeof format | null>(null);
+	let formatted = $state<string[]>([]);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let destroyed = false;
+	// Saves run one after another: two requests in flight could reach the
+	// server in either order and leave the older text saved.
+	let saving: Promise<boolean> = Promise.resolve(true);
 
 	onMount(async () => {
 		try {
@@ -50,6 +59,7 @@
 			editor = createEditor(place, loaded.body, loaded.citations, {
 				label: 'Note',
 				change: schedule,
+				format: (active) => (formatted = active),
 				open: (citations, el) => onopen(citations, el)
 			});
 			if (!loaded.body.trim()) editor.view.focus();
@@ -64,29 +74,38 @@
 		timer = setTimeout(save, 700);
 	}
 
-	async function save() {
+	/** Saves edits not yet saved, after any save already under way.
+	 * Resolves false if the server didn't take them. */
+	function save(): Promise<boolean> {
 		clearTimeout(timer);
-		if (!editor || status === 'saved') return;
+		saving = saving.then(send);
+		return saving;
+	}
+
+	async function send(): Promise<boolean> {
+		if (!editor || status === 'saved') return true;
 		status = 'saving';
 		try {
-			const saved = await api.saveNote(slug, id, title, editor.markdown());
+			const saved = await api.saveNote(own.slug, own.id, title, editor.markdown());
+			// Edits made while this request was out stay unsaved.
 			if (status === 'saving') status = 'saved';
 			if (!destroyed) {
 				note = saved;
 				editor.check(saved.citations);
 			}
 			onchange(saved);
+			return true;
 		} catch (e) {
 			status = 'unsaved';
 			problem = describe(e);
+			return false;
 		}
 	}
 
 	// Leaving with edits not yet sent saves them on the way out.
 	onDestroy(() => {
 		destroyed = true;
-		save();
-		editor?.destroy();
+		save().finally(() => editor?.destroy());
 	});
 
 	async function remove() {
@@ -94,17 +113,19 @@
 			clearTimeout(timer);
 			status = 'saved';
 			await api.deleteNote(slug, id);
-			ondelete();
+			ondelete(id);
 		} catch (e) {
 			problem = describe(e);
 		}
 	}
 
 	async function addAsSource() {
+		if (adding) return;
 		adding = true;
 		problem = null;
 		try {
-			await save();
+			// The server adds the note as it last saved it.
+			if (!(await save())) return;
 			onsource(await api.noteToSource(slug, id));
 		} catch (e) {
 			problem = describe(e);
@@ -136,28 +157,29 @@
 		<p class="meta">
 			<span role="status">{note ? statusText : 'Opening…'}</span>
 		</p>
-		{#if note && !confirming}
+		{#if note}
 			<p class="actions">
-				<button class="action" onclick={addAsSource} disabled={adding}>{adding ? 'Adding…' : 'Add as source'}</button>
+				<button class="action" onclick={addAsSource} aria-disabled={adding}>{adding ? 'Adding…' : 'Add as source'}</button>
 				<button class="action" onclick={() => (confirming = true)}>Delete</button>
 			</p>
 		{/if}
 	{/snippet}
 	{#snippet top()}
 		{#if confirming}
-			<div class="confirm" role="alert">
-				<p>Delete this note? This can't be undone.</p>
-				<p class="actions">
-					<button class="action" onclick={remove}>Delete note</button>
-					<button class="action quiet" onclick={() => (confirming = false)}>Cancel</button>
-				</p>
-			</div>
+			<Confirm action="Delete note" onconfirm={remove} oncancel={() => (confirming = false)}>
+				Delete this note? This can't be undone.
+			</Confirm>
 		{/if}
 		{#if problem}<p class="problem" role="alert">{problem}</p>{/if}
 		{#if note && tools}
 			<div class="toolbar" role="toolbar" aria-label="Formatting">
 				{#each Object.entries(tools) as [name, item] (name)}
-					<button class="tool tool-{name}" onmousedown={(e) => e.preventDefault()} onclick={() => editor?.run(item.command)}>
+					<button
+						class="tool tool-{name}"
+						aria-pressed={formatted.includes(name)}
+						onmousedown={(e) => e.preventDefault()}
+						onclick={() => editor?.run(item.command)}
+					>
 						{item.label}
 					</button>
 				{/each}
@@ -211,33 +233,21 @@
 		font-weight: 600;
 		cursor: pointer;
 	}
-	.action:disabled {
+	.action[aria-disabled='true'] {
 		color: var(--ink-2);
 		font-weight: 400;
-	}
-	.action.quiet {
-		color: var(--ink-2);
-		font-weight: 400;
-	}
-	.confirm {
-		padding: 1rem 1.5rem;
-		border-bottom: 1px solid var(--line);
-		font-size: var(--t-s);
-	}
-	.confirm p {
-		margin: 0;
 	}
 	.problem {
 		margin: 0;
-		padding: 0.75rem 1.5rem 0;
+		padding: 0.75rem var(--inset) 0;
 		font-style: italic;
 		color: var(--danger);
 	}
 	.toolbar {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.25rem 1rem;
-		padding: 0.6rem 1.5rem;
+		gap: 0.25rem 0.75rem;
+		padding: 0.6rem var(--inset);
 		border-bottom: 1px solid var(--line);
 	}
 	.tool {
@@ -251,6 +261,13 @@
 	}
 	.tool:hover {
 		color: var(--ink);
+	}
+	.tool[aria-pressed='true'] {
+		color: var(--ink);
+		text-decoration: underline;
+		text-decoration-color: var(--rubric);
+		text-decoration-thickness: 1.5px;
+		text-underline-offset: 0.3em;
 	}
 	.tool-bold {
 		font-weight: 700;

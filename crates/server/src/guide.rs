@@ -1,5 +1,6 @@
 //! The notebook guide: an overview of the sources and questions to start from.
 
+use std::sync::PoisonError;
 use std::time::Instant;
 
 use axum::Json;
@@ -81,6 +82,7 @@ pub(crate) async fn write_guide(
 
 async fn guide_job(state: AppState, slug: String) -> ApiResult<Json<GuideState>> {
     let started = Instant::now();
+    let deletions = state.deletions(&slug);
     let (nb, ctx, prompt) = prepare(&state, &slug, "", ask::GUIDE_REQUEST.into()).await?;
     let (model, thinking) = state.settings().for_notebook(&nb.chat);
     let client = ask::client_with_thinking(state.settings.clone(), thinking)?;
@@ -98,6 +100,9 @@ async fn guide_job(state: AppState, slug: String) -> ApiResult<Json<GuideState>>
     .await?;
     let guide = ask::guide_from(answer, guide_sources(&nb), &ctx);
     blocking(move || {
+        let lock = state.lock_for(&slug);
+        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        state.same_notebook(&slug, deletions)?;
         write_json(&nb.dir.join(GUIDE_FILE), &guide)?;
         Ok(Json(GuideState {
             guide: Some(GuideView::from(guide)),

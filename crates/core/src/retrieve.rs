@@ -62,12 +62,11 @@ struct Picker {
 
 impl Picker {
     fn add(&mut self, row: ChunkRow) {
-        if self.used + row.text.len() > CHAR_BUDGET
-            || !self.seen.insert((row.source_id.clone(), row.ord))
-        {
+        let chars = row.text.chars().count();
+        if self.used + chars > CHAR_BUDGET || !self.seen.insert((row.source_id.clone(), row.ord)) {
             return;
         }
-        self.used += row.text.len();
+        self.used += chars;
         self.rows.push(row);
     }
 
@@ -167,10 +166,13 @@ fn pick_overview(index: &Index, nb: &Notebook, picker: &mut Picker) -> Result<()
             .chain((0..rows.len()).filter(|&i| !opens_section(i)));
         let mut used = 0;
         for i in order {
-            if used + rows[i].text.len() > share {
+            // Characters, as the budget counts them: in bytes, Chinese text
+            // is three times as long and a share of it may fit nothing.
+            let chars = rows[i].text.chars().count();
+            if used + chars > share {
                 continue;
             }
-            used += rows[i].text.len();
+            used += chars;
             picker.add(rows[i].clone());
         }
     }
@@ -588,6 +590,25 @@ mod tests {
             .map(|p| p.text.len())
             .sum();
         assert!(satin <= CHAR_BUDGET / 2);
+    }
+
+    #[test]
+    fn overview_reads_twenty_chinese_sources() {
+        let dir =
+            std::env::temp_dir().join(format!("bowerbird-overview-zh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut nb = Notebook::open_or_create(&dir, "Birds").unwrap();
+        // About 800 characters each: a share of the budget in characters,
+        // but more than a share in bytes.
+        let text = "园丁鸟用蓝色的瓶盖和浆果装饰它的亭子。".repeat(40);
+        for n in 0..20 {
+            nb.add_text(&format!("来源{n}"), &format!("{n}{text}"))
+                .unwrap();
+        }
+        let (index, _) = Index::open_synced(&nb).unwrap();
+        let passages = gather_overview(&index, &nb).unwrap().passages;
+        let sources: HashSet<&str> = passages.iter().map(|p| p.source_id.as_str()).collect();
+        assert_eq!(sources.len(), 20, "{passages:?}");
     }
 
     /// Downloads the search model (about 200 MB), so it runs only with

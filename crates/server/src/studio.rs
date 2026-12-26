@@ -251,6 +251,7 @@ async fn study_job(
     if let Some(tx) = &tx {
         send_event(tx, "stage", &serde_json::json!({ "stage": "passages" }));
     }
+    let deletions = state.deletions(&slug);
     let (nb, ctx, prompt) =
         prepare(&state, &slug, &request.topic, study::instruction(&request)).await?;
     let (model, thinking) = state.settings().for_notebook(&nb.chat);
@@ -293,6 +294,7 @@ async fn study_job(
         move || {
             let lock = state.lock_for(&slug);
             let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            state.same_notebook(&slug, deletions)?;
             std::fs::create_dir_all(nb.dir.join("studio")).map_err(bowerbird_core::Error::from)?;
             let id = nb.new_item_id("studio", "json");
             write_json(&nb.item_path("studio", &id, "json")?, &set)?;

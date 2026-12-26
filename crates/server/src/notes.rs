@@ -242,6 +242,7 @@ async fn report_job(
     started: Instant,
     tx: tokio::sync::mpsc::UnboundedSender<SseEvent>,
 ) -> ApiResult<()> {
+    let deletions = state.deletions(&slug);
     let (nb, ctx, prompt) = prepare(&state, &slug, &body.topic, report::REQUEST.into()).await?;
     let (model, thinking) = state.settings().for_notebook(&nb.chat);
     let client = ask::client_with_thinking(state.settings.clone(), thinking)?;
@@ -267,6 +268,7 @@ async fn report_job(
     let note = blocking(move || {
         let lock = state.lock_for(&slug);
         let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        state.same_notebook(&slug, deletions)?;
         let id = nb.new_item_id("notes", "md");
         nb.write_note(&id, &title, &written.text_with_found_labels())?;
         note_view(&nb, id)

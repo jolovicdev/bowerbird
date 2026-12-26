@@ -65,6 +65,11 @@
 				thinking !== settings.thinking)
 	);
 
+	const searchChanged = $derived(
+		settings !== null &&
+			(backend !== settings.search.backend || searxng.trim() !== (settings.search.searxng_url ?? ''))
+	);
+
 	const THINKING_ABOUT: Record<Thinking, string> = {
 		default: "Leaves thinking up to the model. If a reasoning model thinks too long before answering, try Low or Off.",
 		off: 'Asks the model to answer without a thinking step. Some models ignore or refuse this.',
@@ -264,8 +269,13 @@
 		<section aria-labelledby="model-heading">
 			<h2 id="model-heading">Model</h2>
 			<form class="model" onsubmit={saveModel}>
-				<label for="chat-model">Model for answers</label>
-				<div class="inline">
+				<div class="label-row">
+					<label for="chat-model">Model for answers</label>
+					<button type="button" class="action" onclick={() => openBrowser('chat')}>
+						{browsingFor === 'chat' ? 'Close list' : 'Browse models'}
+					</button>
+				</div>
+				<div class="field">
 					<input
 						id="chat-model"
 						bind:value={model}
@@ -279,9 +289,6 @@
 							forgetTest();
 						}}
 					/>
-					<button type="button" class="action" onclick={() => openBrowser('chat')}>
-						{browsingFor === 'chat' ? 'Close list' : 'Browse models'}
-					</button>
 					<button class="primary" disabled={!modelChanged}>Save</button>
 				</div>
 				<p class="hint" id="model-hint">
@@ -290,8 +297,13 @@
 				</p>
 
 				<div class="sub-field">
-					<label for="helper-model">Helper model (optional)</label>
-					<div class="inline">
+					<div class="label-row">
+						<label for="helper-model">Helper model (optional)</label>
+						<button type="button" class="action" onclick={() => openBrowser('helper')}>
+							{browsingFor === 'helper' ? 'Close list' : 'Browse'}
+						</button>
+					</div>
+					<div class="field">
 						<input
 							id="helper-model"
 							bind:value={helperModel}
@@ -304,9 +316,6 @@
 								forgetTest();
 							}}
 						/>
-						<button type="button" class="action" onclick={() => openBrowser('helper')}>
-							{browsingFor === 'helper' ? 'Close list' : 'Browse'}
-						</button>
 					</div>
 					<p class="hint">
 						A fast, lightweight model for translating search queries, Deep search outlines, and web research queries.
@@ -370,7 +379,7 @@
 			<h2 id="server-heading">Your own server</h2>
 			<form class="model" onsubmit={saveServer}>
 				<label for="model-server">Server address</label>
-				<div class="inline">
+				<div class="field">
 					<input
 						id="model-server"
 						bind:value={server}
@@ -412,11 +421,15 @@
 				/>
 				<p class="hint">{SEARCH_ABOUT[backend]}</p>
 				{#if backend === 'searxng'}
-					<label for="searxng-url">SearXNG address</label>
-					<input id="searxng-url" type="url" bind:value={searxng} placeholder="http://localhost:8888" />
+					<div class="sub-field">
+						<label for="searxng-url">SearXNG address</label>
+						<div class="field">
+							<input id="searxng-url" type="url" bind:value={searxng} placeholder="http://localhost:8888" />
+						</div>
+					</div>
 				{/if}
-				<p><button class="primary">Save</button></p>
-				{#if searchSaved}<p class="hint" role="status">Saved.</p>{/if}
+				<p><button class="primary" disabled={!searchChanged}>Save</button></p>
+				{#if searchSaved && !searchChanged}<p class="hint" role="status">Saved.</p>{/if}
 				{#if searchError}<p class="problem" role="alert">{searchError}</p>{/if}
 			</form>
 			{#if searchKey}
@@ -486,6 +499,18 @@
 		font-size: var(--t-xs);
 		font-style: italic;
 		color: var(--ink-2);
+	}
+	/* Every field ends on one line, with its button, if any, in the column beside it. */
+	.field {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 7rem;
+		gap: 0.5rem;
+	}
+	.label-row {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto 7rem;
+		column-gap: 0.5rem;
+		align-items: baseline;
 	}
 	.inline {
 		display: flex;
@@ -602,5 +627,18 @@
 	}
 	.sub-field {
 		margin-top: 1rem;
+	}
+	/* Fingers need more than the text's height to hit these. */
+	@media (pointer: coarse) {
+		.action,
+		nav a {
+			padding: 0.65rem 0;
+		}
+		nav {
+			padding: 0.35rem 0 0.05rem;
+		}
+		nav a {
+			display: inline-block;
+		}
 	}
 </style>

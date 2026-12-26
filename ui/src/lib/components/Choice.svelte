@@ -54,6 +54,14 @@
 		text-decoration-thickness: 1.5px;
 		text-underline-offset: 0.3em;
 	}
+	@media (pointer: coarse) {
+		label {
+			padding: 0.5rem 0;
+		}
+		.options {
+			row-gap: 0;
+		}
+	}
 	label:has(:focus-visible) {
 		outline: 2px solid var(--accent);
 		outline-offset: 2px;

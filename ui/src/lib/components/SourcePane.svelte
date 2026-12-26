@@ -17,6 +17,7 @@
 	import { clock, readingNote, sourceMeta, transcribingNote } from '#lib/format.ts';
 	import { markdownBlocks, type Run, type Span } from '#lib/passage.ts';
 	import { quoteRange } from '#lib/quote.ts';
+	import Confirm from './Confirm.svelte';
 	import FigureImage from './FigureImage.svelte';
 	import PageView from './PageView.svelte';
 	import Sheet from './Sheet.svelte';
@@ -212,6 +213,7 @@
 	let problem = $state<string | null>(null);
 
 	async function read(n: number) {
+		if (n < 0 || n >= source.chunks) return;
 		// The effect below calls this, so reading `source` here would rerun it on every notebook refresh.
 		const id = sourceId;
 		ord = n;
@@ -251,6 +253,7 @@
 	let rereading = $state(false);
 	let actionError = $state<string | null>(null);
 	let renameField = $state<HTMLInputElement>();
+	let renameButton = $state<HTMLButtonElement>();
 
 	async function startRename() {
 		newTitle = source.title;
@@ -260,10 +263,16 @@
 		renameField?.select();
 	}
 
+	async function stopRenaming() {
+		renaming = false;
+		await tick();
+		renameButton?.focus();
+	}
+
 	async function saveRename(event: SubmitEvent) {
 		event.preventDefault();
 		actionError = await onrename(newTitle.trim());
-		if (!actionError) renaming = false;
+		if (!actionError) stopRenaming();
 	}
 
 	async function remove() {
@@ -344,12 +353,12 @@
 					onkeydown={(e) => {
 						if (e.key === 'Escape') {
 							e.preventDefault();
-							renaming = false;
+							stopRenaming();
 						}
 					}}
 				/>
 				<button class="action" disabled={!newTitle.trim()}>Save</button>
-				<button type="button" class="action quiet" onclick={() => (renaming = false)}>Cancel</button>
+				<button type="button" class="action quiet" onclick={stopRenaming}>Cancel</button>
 			</form>
 		{:else}
 			<h2>{source.title}</h2>
@@ -365,9 +374,9 @@
 				<input class="check" type="checkbox" checked={!source.excluded} onchange={(e) => onexclude(!e.currentTarget.checked)} />
 				Use in answers and study sets
 			</label>
-			{#if !renaming && !confirming}
+			{#if !renaming}
 				<p class="actions">
-					<button class="action" onclick={startRename}>Rename</button>
+					<button class="action" bind:this={renameButton} onclick={startRename}>Rename</button>
 					{#if source.scanned && !source.reading && onreread}
 						<button class="action" disabled={rereading} onclick={reread}>
 							{rereading ? 'Re-reading…' : 'Re-read scan'}
@@ -380,13 +389,9 @@
 	{/snippet}
 	{#snippet top()}
 		{#if confirming}
-			<div class="confirm" role="alert">
-				<p>Remove {source.title} from this notebook? Answers that cite it keep their text.</p>
-				<p class="actions">
-					<button class="action danger" onclick={remove}>Remove source</button>
-					<button class="action quiet" onclick={() => (confirming = false)}>Cancel</button>
-				</p>
-			</div>
+			<Confirm action="Remove source" onconfirm={remove} oncancel={() => (confirming = false)}>
+				Remove {source.title} from this notebook? Answers that cite it keep their text.
+			</Confirm>
 		{/if}
 		{#if actionError}<p class="problem padded" role="alert">{actionError}</p>{/if}
 		{#if audioProblem}<p class="problem padded" role="alert">{audioProblem}</p>{/if}
@@ -503,9 +508,9 @@
 				{/if}
 			{/if}
 			<nav class="pager" aria-label="Passages">
-				<button class="action" disabled={ord === 0} onclick={() => read(ord - 1)}>Previous</button>
+				<button class="action" aria-disabled={ord === 0} onclick={() => read(ord - 1)}>Previous</button>
 				<span>Passage {ord + 1} of {source.chunks}</span>
-				<button class="action" disabled={ord + 1 >= source.chunks} onclick={() => read(ord + 1)}>Next</button>
+				<button class="action" aria-disabled={ord + 1 >= source.chunks} onclick={() => read(ord + 1)}>Next</button>
 			</nav>
 		{/if}
 	</div>
@@ -541,7 +546,8 @@
 		font-weight: 600;
 		cursor: pointer;
 	}
-	.action:disabled {
+	.action:disabled,
+	.action[aria-disabled='true'] {
 		color: var(--ink-2);
 		font-weight: 400;
 		cursor: default;
@@ -549,9 +555,6 @@
 	.action.quiet {
 		color: var(--ink-2);
 		font-weight: 400;
-	}
-	.action.danger {
-		color: var(--danger);
 	}
 	.text > .action,
 	.entry > .action {
@@ -574,22 +577,14 @@
 		font-size: var(--t-m);
 		font-style: italic;
 	}
-	.confirm {
-		padding: 1rem 1.5rem;
-		border-bottom: 1px solid var(--line);
-		font-size: var(--t-s);
-	}
-	.confirm p {
-		margin: 0;
-	}
 	.padded {
 		margin: 0;
-		padding: 0.75rem 1.5rem 0;
+		padding: 0.75rem var(--inset) 0;
 	}
 	.recording {
 		display: block;
-		width: calc(100% - 3rem);
-		margin: 0.75rem 1.5rem;
+		width: calc(100% - 2 * var(--inset));
+		margin: 0.75rem var(--inset);
 	}
 
 	.text p {
@@ -725,14 +720,20 @@
 		color: var(--rubric);
 	}
 	.pager {
-		display: flex;
+		display: grid;
+		grid-template-columns: 1fr auto 1fr;
 		align-items: baseline;
-		justify-content: space-between;
 		padding-top: 0.75rem;
 		border-top: 1px solid var(--line);
 		font-size: var(--t-xs);
 		font-style: italic;
 		color: var(--ink-2);
+	}
+	.pager .action:first-child {
+		justify-self: start;
+	}
+	.pager .action:last-child {
+		justify-self: end;
 	}
 
 	@media (max-width: 719px) {

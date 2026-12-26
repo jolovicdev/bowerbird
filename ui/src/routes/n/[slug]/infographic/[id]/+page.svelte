@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { api, describe, type Citation, type Fact, type Source, type StudySet } from '#lib/api.ts';
+	import StudyHead from '#lib/components/StudyHead.svelte';
 	import italicFont from '@fontsource-variable/literata/files/literata-latin-opsz-italic.woff2?url';
 	import normalFont from '@fontsource-variable/literata/files/literata-latin-opsz-normal.woff2?url';
 
@@ -40,27 +41,41 @@
 	type Shape = { kind: 'line'; x1: number; y1: number; x2: number; y2: number; stroke: string } | { kind: 'dot'; cx: number; cy: number };
 
 	let measure: CanvasRenderingContext2D | null = null;
-	function wrap(text: string, font: string, width: number): string[] {
+	function widthOf(text: string, font: string): number {
 		measure ??= document.createElement('canvas').getContext('2d');
-		if (!measure) return [text];
+		if (!measure) return 0;
 		measure.font = font;
+		return measure.measureText(text).width;
+	}
+
+	/** The places a line may break: after spaces, and between the words of
+	 * scripts written without them, such as Chinese and Thai. */
+	const pieces = (text: string) =>
+		[...new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text)].reduce<string[]>((out, { segment, isWordLike }) => {
+			const last = out.at(-1);
+			const unspaced = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}]/u.test(segment);
+			if (last === undefined || /\s$/.test(last) || (isWordLike && unspaced)) out.push(segment);
+			else out[out.length - 1] += segment;
+			return out;
+		}, []);
+
+	function wrap(text: string, font: string, width: number): string[] {
 		const lines: string[] = [];
 		let line = '';
-		for (const word of text.split(/\s+/)) {
-			const next = line ? `${line} ${word}` : word;
-			if (line && measure.measureText(next).width > width) {
-				lines.push(line);
-				line = word;
-			} else line = next;
+		for (const piece of pieces(text)) {
+			if (line && widthOf((line + piece).trimEnd(), font) > width) {
+				lines.push(line.trimEnd());
+				line = piece;
+			} else line += piece;
 		}
-		if (line) lines.push(line);
+		if (line.trim()) lines.push(line.trimEnd());
 		return lines;
 	}
 
 	/** Whether the text wraps to at most `lines` lines with no word wider than `width`. */
 	function fits(text: string, font: string, width: number, lines: number): boolean {
 		const wrapped = wrap(text, font, width);
-		return wrapped.length <= lines && wrapped.every((line) => !measure || measure.measureText(line).width <= width);
+		return wrapped.length <= lines && wrapped.every((line) => widthOf(line, font) <= width);
 	}
 
 	const layout = $derived.by(() => {
@@ -221,15 +236,12 @@
 <svelte:head><title>{set ? `${set.title} · Bowerbird` : 'Bowerbird'}</title></svelte:head>
 
 <div class="page">
-	<nav class="head">
-		<a class="back" href="/n/{encodeURIComponent(slug)}">{notebookTitle || 'Notebook'}</a>
-		{#if set}
-			<span class="tools">
-				<button class="action" onclick={exportPng}>Download PNG</button>
-				<button class="action" onclick={exportSvg}>Download SVG</button>
-			</span>
-		{/if}
-	</nav>
+	<StudyHead {slug} {id} {notebookTitle} title={set?.title}>
+		{#snippet tools()}
+			<button class="action" onclick={exportPng}>Export as PNG</button>
+			<button class="action" onclick={exportSvg}>Export as SVG</button>
+		{/snippet}
+	</StudyHead>
 	{#if error}
 		<p class="problem">{error}</p>
 	{:else if !set}
@@ -265,43 +277,9 @@
 
 <style>
 	.page {
-		width: min(100% - 2.5rem, 68rem);
+		width: min(100% - 2.5rem, 70rem);
 		margin: 0 auto;
 		padding-bottom: 5rem;
-	}
-	.head {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0 1.5rem;
-		align-items: baseline;
-		padding: 1rem 0 0.7rem;
-		border-bottom: 1px solid var(--line);
-		font-size: var(--t-xs);
-		font-style: italic;
-	}
-	.back {
-		margin-right: auto;
-		padding: 0.3rem 0;
-		color: var(--ink-2);
-		text-decoration: none;
-	}
-	.back::before {
-		content: '‹ ';
-		font-style: normal;
-	}
-	.tools {
-		display: flex;
-		gap: 1.25rem;
-	}
-	.action {
-		padding: 0.3rem 0;
-		border: 0;
-		background: none;
-		color: var(--rubric);
-		font-size: inherit;
-		font-style: normal;
-		font-weight: 600;
-		cursor: pointer;
 	}
 	.poster {
 		margin-top: 2.5rem;

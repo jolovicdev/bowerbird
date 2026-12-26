@@ -39,7 +39,7 @@
 
 <form class="model" onsubmit={save}>
 	<label for="ocr-script">Script for scanned pages</label>
-	<div class="inline">
+	<div class="field">
 		<select
 			id="ocr-script"
 			bind:value={script}
@@ -67,10 +67,11 @@
 		font-style: italic;
 		color: var(--ink-2);
 	}
-	.inline {
-		display: flex;
+	/* The columns of the fields in Settings. */
+	.field {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 7rem;
 		gap: 0.5rem;
-		align-items: center;
 	}
 	.primary {
 		padding: calc(0.45rem - var(--cap-lift)) 1rem calc(0.45rem + var(--cap-lift));
@@ -98,9 +99,9 @@
 		color: var(--danger);
 	}
 	select {
-		flex: 1;
+		height: 2.5rem;
 		min-width: 0;
-		padding: 0.5rem 0.65rem;
+		padding: 0 0.65rem;
 		border: 0;
 		border-radius: 4px;
 		background: var(--raised);

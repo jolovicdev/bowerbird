@@ -77,7 +77,7 @@ test('saves an answer as a note whose citations still open their passage', async
 	const question = 'How does the Vogelkop bowerbird arrange its finds?';
 	await askAndWait(page, question);
 	await page.getByRole('button', { name: 'Save to note' }).click();
-	await expect(page.getByRole('button', { name: 'Saved; open the note' })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Open the note' })).toBeVisible();
 	await page.getByRole('complementary', { name: 'Contents' }).getByRole('button', { name: question, exact: true }).click();
 	const cite = page.locator('.prose sup.ref:not(.unverified) .mark').first();
 	await expect(cite).toBeVisible();
@@ -176,7 +176,7 @@ test('makes slides from the sources and exports them as PowerPoint', async ({ pa
 	await expect(stage).toHaveAttribute('aria-label', /^Slide 2 of \d+$/);
 	const [download] = await Promise.all([
 		page.waitForEvent('download'),
-		page.getByRole('button', { name: 'Download PowerPoint' }).click()
+		page.getByRole('button', { name: 'Export as PowerPoint' }).click()
 	]);
 	expect(download.suggestedFilename()).toMatch(/\.pptx$/);
 });
@@ -189,7 +189,7 @@ test('draws an infographic with cited facts and exports it as PNG', async ({ pag
 	await expect(poster.locator('tspan').first()).toBeAttached();
 	const [download] = await Promise.all([
 		page.waitForEvent('download'),
-		page.getByRole('button', { name: 'Download PNG' }).click()
+		page.getByRole('button', { name: 'Export as PNG' }).click()
 	]);
 	expect(download.suggestedFilename()).toMatch(/\.png$/);
 });

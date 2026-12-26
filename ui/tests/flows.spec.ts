@@ -1,4 +1,4 @@
-// Browser tests of the flows that need no real model: search, export, the
+// Browser tests of the flows that need no real model: search, export, notes, the
 // model list, profiles, and how the page copes when a request goes wrong.
 // The app's model is the stand-in server in model-server.mjs. Run them with
 // `npm run test:flows`; they need no API key.
@@ -270,4 +270,122 @@ test('text typed just before leaving a note is saved to that note and no other',
 	await page.getByRole('button', { name: 'Close note' }).click();
 	await expect.poll(() => saved(second)).toBe('Second too');
 	expect(await saved(first)).toBe('First and more');
+});
+
+test('formatting a note twice takes the format off again, and a table keeps its lines', async ({ page, request }) => {
+	const slug = await notebook(request, 'Formatting');
+	const body = '| Bird | Colour |\n| --- | --- |\n| Satin | Blue |\n\nplain';
+	const made = await request.post(`/api/notebooks/${slug}/notes`, { headers: auth, data: { title: 'Birds', body } });
+	const { id } = await made.json();
+	await open(page, slug);
+	await page.getByRole('complementary', { name: 'Contents' }).getByRole('button', { name: 'Birds', exact: true }).click();
+	const text = page.getByRole('textbox', { name: 'Note', exact: true });
+	await text.press('ControlOrMeta+End');
+	const toolbar = page.getByRole('toolbar', { name: 'Formatting' });
+	for (const [name, element] of [['Quote', 'blockquote'], ['List', 'ul'], ['Numbered', 'ol'], ['Heading', 'h2']]) {
+		const button = toolbar.getByRole('button', { name, exact: true });
+		await button.click();
+		await expect(text.locator(element)).toHaveText('plain');
+		await expect(button).toHaveAttribute('aria-pressed', 'true');
+		await button.click();
+		await expect(text.locator(element)).toHaveCount(0);
+		await expect(button).toHaveAttribute('aria-pressed', 'false');
+	}
+	await text.pressSequentially(' text');
+	await expect
+		.poll(async () => (await (await request.get(`/api/notebooks/${slug}/notes/${id}`, { headers: auth })).json()).body.trim())
+		.toBe(`${body} text`);
+});
+
+test('Escape answers a confirmation without closing the pane that asks, and focus returns', async ({ page, request }) => {
+	await open(page, await notebook(request, 'Confirm'));
+	await ask(page, 'What does the bowerbird collect?');
+	await page.getByRole('button', { name: 'Save to note' }).click();
+	await page.getByRole('button', { name: 'Open the note' }).click();
+	const pane = page.locator('.pane');
+	const remove = pane.getByRole('button', { name: 'Delete', exact: true });
+	await remove.press('Enter');
+	await expect(pane.getByRole('button', { name: 'Cancel' })).toBeFocused();
+	await page.keyboard.press('Escape');
+	await expect(pane).toBeVisible();
+	await expect(remove).toBeFocused();
+
+	// The answer whose note is gone can be saved again.
+	await remove.press('Enter');
+	await pane.getByRole('button', { name: 'Delete note' }).click();
+	await expect(page.getByRole('button', { name: 'Save to note' })).toBeVisible();
+});
+
+test('a table in an answer is shown as a table', async ({ page, request }) => {
+	await open(page, await notebook(request, 'Tables'));
+	const text = '| Bird | Colour |\n| --- | :-: |\n| **Satin** | Blue \\| violet |\n\nAfter it.';
+	await page.route('**/ask', (route) =>
+		route.fulfill({
+			status: 200,
+			headers: { 'Content-Type': 'text/event-stream' },
+			body: `event: text\ndata: ${JSON.stringify(text)}\n\n`
+		})
+	);
+	await page.getByLabel('Question').fill('Which birds?');
+	await page.getByLabel('Question').press('Enter');
+	const answer = page.locator('.answer');
+	await expect(answer.getByRole('columnheader')).toHaveText(['Bird', 'Colour']);
+	await expect(answer.getByRole('cell')).toHaveText(['Satin', 'Blue | violet']);
+	await expect(answer.locator('p')).toHaveText('After it.');
+});
+
+test('a mind map exports with readable topics and can be deleted', async ({ page, request }) => {
+	const slug = await notebook(request, 'Map');
+	const map = { title: 'Birds', children: [{ title: 'Bowers', children: [{ title: 'Blue' }] }] };
+	const set = { id: '1', kind: 'mindmap', title: 'Birds', created: 0, model: '', difficulty: 'medium', due: 0, map };
+	const deleted: string[] = [];
+	await page.route('**/studio/1', (route) => {
+		if (route.request().method() !== 'DELETE') return route.fulfill({ json: set });
+		deleted.push(route.request().url());
+		return route.fulfill({ status: 204 });
+	});
+	await page.goto(`/n/${slug}/map/1#token=${TOKEN}`);
+	const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Export as SVG' }).click()]);
+	// Without a fill of its own, a box in a file by itself is black.
+	expect(await readFile(await file.path(), 'utf8')).toContain('rect{fill:none}');
+	await page.getByRole('button', { name: 'Delete', exact: true }).click();
+	await page.getByRole('button', { name: 'Delete set' }).click();
+	await expect(page).toHaveURL(new RegExp(`/n/${slug}$`));
+	expect(deleted).toHaveLength(1);
+});
+
+test('a phone shows the whole header, a long link and the add button without scrolling sideways', async ({ page, request }) => {
+	await page.setViewportSize({ width: 360, height: 740 });
+	const slug = await notebook(request, 'Phone', { Third: 'A third source.', Fourth: 'A fourth source.' });
+	await open(page, slug);
+	await ask(page, `What is at https://example.org/${'long'.repeat(60)}?`);
+	const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+	expect(await overflow()).toBe(0);
+	await expect(page.getByRole('button', { name: 'Add sources' })).toBeInViewport({ ratio: 1 });
+	await page.getByRole('button', { name: 'More', exact: true }).click();
+	await expect(page.getByRole('button', { name: 'Rename' })).toBeInViewport({ ratio: 1 });
+	await page.getByRole('button', { name: 'Export', exact: true }).click();
+	await expect(page.getByRole('button', { name: 'BibTeX' })).toBeInViewport({ ratio: 1 });
+	expect(await overflow()).toBe(0);
+});
+
+test('web search says "Saved" only of the service that is saved', async ({ page, request }) => {
+	await page.goto(`/settings#token=${TOKEN}`);
+	const form = page.locator('form', { hasText: 'Search with' });
+	const save = form.getByRole('button', { name: 'Save', exact: true });
+	await expect(save).toBeDisabled();
+	await form.getByText('Brave', { exact: true }).click();
+	await save.click();
+	await expect(form.getByText('Saved.')).toBeVisible();
+	await form.getByText('Exa', { exact: true }).click();
+	await expect(form.getByText('Saved.')).toHaveCount(0);
+	await expect(save).toBeEnabled();
+	await request.put('/api/settings', { headers: auth, data: { search: { backend: 'duckduckgo' } } });
+});
+
+test('an address with nothing at it leads back to the notebooks', async ({ page }) => {
+	await page.goto(`/nowhere#token=${TOKEN}`);
+	await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
+	await page.getByRole('link', { name: 'Go to your notebooks' }).click();
+	await expect(page.getByRole('heading', { name: 'Notebooks' })).toBeVisible();
 });

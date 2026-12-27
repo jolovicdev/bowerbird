@@ -1,12 +1,15 @@
-# Daily check of the services Bowerbird talks to: the default model, YouTube's
-# caption clients and playlists, web page extraction, DuckDuckGo, and the
-# downloads of the search and OCR models, plus the end-to-end tests, which ask
-# the model real questions. Needs the DEEPSEEK_API_KEY secret.
+# Weekly check of the services Bowerbird reads, none of which cost anything:
+# YouTube's caption clients and playlists, web page extraction, DuckDuckGo, the
+# OpenRouter model list, and the downloads of the search and OCR models. The
+# model job asks the default model real questions, which is paid for, so it runs
+# only for a v* tag or by hand. It needs the DEEPSEEK_API_KEY secret.
 name: Live
 
 on:
+  push:
+    tags: ["v*"]
   schedule:
-    - cron: "17 5 * * *"
+    - cron: "17 5 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -18,7 +21,6 @@ env:
   # whisper.cpp otherwise compiles for the CPU of the machine that builds it,
   # and a cached or published build can crash on a different one.
   GGML_NATIVE: "OFF"
-  DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
 
 jobs:
   services:
@@ -31,7 +33,7 @@ jobs:
       - run: scripts/fetch-pdfium.sh
       # --nocapture lets the warning of a skipped check reach the run's page:
       # YouTube and DuckDuckGo turn away many of GitHub's addresses.
-      - run: cargo test -p bowerbird-core --test live --locked -- --nocapture
+      - run: cargo test -p bowerbird-core --test live --locked -- --nocapture --skip answers_with_a_verified_citation
         env:
           BOWERBIRD_LIVE: "1"
       - name: Model downloads, OCR and search by meaning
@@ -46,8 +48,11 @@ jobs:
         env:
           BOWERBIRD_LIVE: "1"
 
-  e2e:
+  model:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
+    env:
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: System libraries
@@ -64,6 +69,9 @@ jobs:
           cache-dependency-path: ui/package-lock.json
       - run: npm --prefix ui ci && npm --prefix ui run build
       - run: scripts/fetch-pdfium.sh
+      - run: cargo test -p bowerbird-core --test live --locked -- --exact answers_with_a_verified_citation
+        env:
+          BOWERBIRD_LIVE: "1"
       - run: cargo build -p bowerbird-server --locked
       - run: ui/node_modules/.bin/playwright install --with-deps chromium
       - run: npm --prefix ui run test:e2e

@@ -23,8 +23,8 @@ npm --prefix ui run check
 ```
 
 The end-to-end and live tests ([README.md](README.md#tests)) ask a real
-model, so they need `DEEPSEEK_API_KEY`, and CI runs them daily rather than on
-pull requests. Run them when you change answering, citations or the UI.
+model, so they need `DEEPSEEK_API_KEY`, and CI runs them for releases rather
+than on pull requests. Run them when you change answering, citations or the UI.
 
 ## Guidelines
 

@@ -336,13 +336,16 @@ times the search by meaning at 10k, 100k and 500k passages.
   need no API key, the UI type check, and `cargo deny` for licenses
   (`deny.toml`) and advisories.
 - `.github/workflows/live.yml`, weekly: the live tests that need no API key,
-  and each reader of YouTube and DuckDuckGo by itself. On `v*` tags and manual
-  runs it also asks the default model real questions, in the live test and the
-  end-to-end tests, which needs the `DEEPSEEK_API_KEY` repository secret.
+  and each reader of YouTube and DuckDuckGo by itself. Also on `v*` tags and
+  manual runs.
+- `.github/workflows/model.yml`, for releases and manual runs: the live test
+  and the end-to-end tests that ask the default model real questions. Needs the
+  `DEEPSEEK_API_KEY` repository secret.
 - `.github/workflows/release.yml`, on `v*` tags and manual runs: the Linux,
   macOS, Windows and Android builds and the Docker image; a tag publishes the
-  builds as a GitHub release and the image to `ghcr.io/jolovicdev/bowerbird`. It also runs weekly without macOS, whose runner minutes cost ten
-  times as much. The APK gets the release key from the `ANDROID_KEYSTORE`
+  builds as a GitHub release and the image to `ghcr.io/jolovicdev/bowerbird`,
+  once the model tests pass. It also runs weekly without macOS, whose runner
+  minutes cost ten times as much. The APK gets the release key from the `ANDROID_KEYSTORE`
   (base64 of the keystore) and `ANDROID_KEYSTORE_PASSWORD` repository
   secrets.
 
